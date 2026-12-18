@@ -45,10 +45,17 @@ try {
     $env:Path = "$bin;$savedPath"
     $stagedApp = Join-Path $payload 'pmc.exe'
     Copy-Item -LiteralPath $app.FullName -Destination $stagedApp
+    foreach ($helper in 'Invoke-MavenDevelopment.ps1', 'Invoke-OfflineMavenInstall.ps1', 'LocalBuildOffline.java') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $helper) -Destination $payload
+    }
     # Only ship the reviewed documentation and synthetic examples.
     $guides = @('AGENTS.md', 'AI-CONFIG.md', 'USER-GUIDE.md', 'CONFIGURATION.md', 'QuickStart.txt',
         'REMOTE.md', 'project-config.schema.json', 'Invoke-OfflineMaven.ps1', 'examples/observe.json',
-        'examples/config/projects/example-web/config.json', 'examples/config/shared/config.json')
+        'examples/config/projects/example-web/config.json', 'examples/config/shared/config.json',
+        'images/install.png', 'images/services.png', 'images/import.png', 'images/commands.png',
+        'images/restore.png', 'images/threads.png', 'images/building.png', 'images/maven.png',
+        'images/docker.png', 'images/logs.png', 'images/operations.png', 'images/update.png',
+        'images/update-result.png')
     $skillFiles = @('SKILL.md', 'assets/project.template.json', 'assets/examples/commands.config.json',
         'assets/examples/demo.config.json', 'assets/examples/maven.config.json', 'assets/examples/shared.config.json',
         'references/backup.schema.json', 'references/fields.md', 'references/project.schema.json')
@@ -161,7 +168,15 @@ try {
         Set-Content -LiteralPath (Join-Path $bundle 'SHA256SUMS.txt') -Encoding ASCII
     $userArchive = Join-Path $artifact "pmc-Windows-x64-$Version.zip"
     Compress-Archive -Path "$bundle/*" -DestinationPath $userArchive -Force -ErrorAction Stop
-    $hashes = Get-FileHash -Algorithm SHA256 -LiteralPath @($installer.FullName, $portable, $userArchive)
+    $aiGuide = Join-Path $artifact 'AI-CONFIG.md'
+    # The standalone asset has no adjacent files. The packaged copy retains offline links.
+    $standaloneGuide = [IO.File]::ReadAllText((Join-Path $payload 'AI-CONFIG.md'))
+    $publicDocs = "https://github.com/ikuxiao/pm-cqt/blob/v$Version/installer/guide/"
+    $rawSchema = "https://raw.githubusercontent.com/ikuxiao/pm-cqt/v$Version/installer/guide/project-config.schema.json"
+    $standaloneGuide = $standaloneGuide.Replace('](project-config.schema.json)', "]($rawSchema)").
+        Replace('](CONFIGURATION.md#', "]($($publicDocs)CONFIGURATION.md#")
+    [IO.File]::WriteAllText($aiGuide, $standaloneGuide, [Text.UTF8Encoding]::new($false))
+    $hashes = Get-FileHash -Algorithm SHA256 -LiteralPath @($installer.FullName, $portable, $userArchive, $aiGuide)
     $hashes | ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
         Set-Content -LiteralPath (Join-Path $artifact 'SHA256SUMS.txt') -Encoding ASCII
     $hashes

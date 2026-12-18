@@ -46,6 +46,7 @@ struct HistoryResults {
 
 QString serviceLogDirectory(const QString &dataDirectory, const QString &id);
 QString redactLogText(const QString &text);
+QString decodeLogBytes(QByteArrayView bytes, qsizetype *consumed = nullptr);
 HistoryResults searchLogHistory(const QString &dataDirectory, const QList<Service> &services, const HistoryQuery &query,
                                 const std::atomic_bool *cancelled = nullptr);
 QString prepareLogFile(const LogFile &source, const QString &previewDirectory);

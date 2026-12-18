@@ -21,5 +21,6 @@ bool executableJar(const QString &path, QString &error);
 QString mavenJarPath(const Service &service);
 QString mavenJarModule(const Service &service);
 bool jarLaunchCommand(const Service &service, const QString &stagedJar, Command &command, QString &error);
+bool prepareMavenDevelopment(const Service &service, const QString &result, MavenInvocation &invocation, QString &error);
 
 }

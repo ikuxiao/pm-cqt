@@ -7,6 +7,8 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QStringDecoder>
+#include <windows.h>
 #include <QUuid>
 #include <algorithm>
 #include <utility>
@@ -90,6 +92,43 @@ QByteArray readSnapshotLine(QFile &file, qint64 end)
     }
     return line;
 }
+}
+
+QString decodeLogBytes(QByteArrayView bytes, qsizetype *consumed)
+{
+    if (bytes.empty()) {
+        if (consumed)
+            *consumed = 0;
+        return {};
+    }
+    const auto size = bytes.size();
+    const auto retry = consumed ? std::min<qsizetype>(3, size - 1) : 0;
+    for (qsizetype suffix = 0; suffix <= retry; ++suffix) {
+        QStringDecoder utf8(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
+        QString text = utf8.decode(bytes.first(size - suffix));
+        if (!utf8.hasError()) {
+            if (consumed)
+                *consumed = size - suffix;
+            return text;
+        }
+    }
+    // GB18030 also accepts GBK and keeps the two encodings consistent across capture and search.
+    for (qsizetype suffix = 0; suffix <= retry; ++suffix) {
+        const auto count = int(size - suffix);
+        const auto length = MultiByteToWideChar(54936, MB_ERR_INVALID_CHARS, bytes.data(), count, nullptr, 0);
+        if (length <= 0)
+            continue;
+        QString text(length, Qt::Uninitialized);
+        if (MultiByteToWideChar(54936, MB_ERR_INVALID_CHARS, bytes.data(), count,
+                                reinterpret_cast<wchar_t *>(text.data()), length) != length)
+            continue;
+        if (consumed)
+            *consumed = count;
+        return text;
+    }
+    if (consumed)
+        *consumed = size;
+    return QString::fromUtf8(bytes);
 }
 
 QString redactLogText(const QString &text)
@@ -192,7 +231,7 @@ HistoryResults searchLogHistory(const QString &dataDirectory, const QList<Servic
                 const auto name = object.value("name").toString();
                 target = project.isEmpty() || object.value("stream") == QStringLiteral("operation") ? name : project + " / " + name;
             } else {
-                text = maskCommandValues(redactLogText(QString::fromUtf8(bytes).trimmed()), entry.secrets, "[redacted]");
+                text = maskCommandValues(redactLogText(decodeLogBytes(bytes).trimmed()), entry.secrets, "[redacted]");
                 target = entry.project + " / " + entry.name;
             }
             if (!text.contains(query.keyword, Qt::CaseInsensitive))
@@ -231,7 +270,7 @@ QString prepareLogFile(const LogFile &source, const QString &previewDirectory)
                 text = QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';
             }
         } else {
-            text = maskCommandValues(redactLogText(QString::fromUtf8(line)), source.secrets, "[redacted]").toUtf8();
+            text = maskCommandValues(redactLogText(decodeLogBytes(line)), source.secrets, "[redacted]").toUtf8();
             if (line.endsWith('\n') && !text.endsWith('\n'))
                 text.append('\n');
         }

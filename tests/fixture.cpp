@@ -91,6 +91,21 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
+    if (args.value(1) == "encoded-logs") {
+        // The last character straddles both the process writes and the application's size limit.
+        const QByteArray prefix(16 * 1024 - 1, 'x');
+        for (const auto &[channel, name] : {std::pair{stdout, "e4b8ade69687"}, std::pair{stderr, "d6d0cec4"}}) {
+            const auto word = QByteArray::fromHex(name);
+            std::fwrite(prefix.constData(), 1, prefix.size(), channel);
+            std::fwrite(word.constData(), 1, 1, channel);
+            std::fflush(channel);
+            QThread::msleep(250);
+            std::fwrite(word.constData() + 1, 1, word.size() - 1, channel);
+            std::fputs("\n", channel);
+            std::fflush(channel);
+        }
+        return 0;
+    }
     if (QFileInfo(args.value(0)).fileName().compare("docker.exe", Qt::CaseInsensitive) == 0 && args.value(1) == "--config")
         return monitorDocker(args);
     if (QFileInfo(args.value(0)).fileName().compare("mvn.exe", Qt::CaseInsensitive) == 0) {

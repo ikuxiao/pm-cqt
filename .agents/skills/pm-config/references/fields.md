@@ -28,7 +28,7 @@ UTF-8 JSON 对象必填 `version: 1`、`project`、`services`。公共服务使�
 
 `commands.config.json` 展示带独立重启命令的四个结构化入口。pmc 的独立重启要求原托管进程继续存活，已设置端口时须由同一进程恢复监听。该字段需要客户端支持。迁移到较早版本前，使用编辑器清除独立重启字段，或使用添加该字段之前的备份。
 
-`maven.root` 指 reactor 根目录，`jar` 指需要验证和启动的确切 JAR 文件。根目录以及 `repository`、`settings` 都是本机盘符的绝对路径。JAR 路径也可为工作目录内的斜线分隔相对路径。这里的 Maven `repository` 是依赖本地仓库，服务顶层同名字段是 Git 工作区。工具选择 `executable` 支持 `auto`、`wrapper`、`mvn`、`mvnd` 或已审阅的本机绝对工具路径。自动选择优先项目 Wrapper。`mvnd` 找不到时使用 `fallback`，默认 `mvn`。`threads` 为非负整数，0 沿用默认值，只有开启 `parallelEnabled` 时使用，未配置且命令没有 `-T` 时为 2。启用后默认执行 `package`，可单独选择 `clean package`。需要跳过测试的项目可显式保留或添加 `-DskipTests`。
+`maven.root` 指 reactor 根目录，`jar` 指需要验证和启动的确切 JAR 文件。根目录以及 `repository`、`settings` 都是本机盘符的绝对路径。JAR 路径也可为工作目录内的斜线分隔相对路径。这里的 Maven `repository` 是依赖本地仓库，服务顶层同名字段是 Git 工作区。工具选择 `executable` 支持 `auto`、`wrapper`、`mvn`、`mvnd` 或已审阅的本机绝对工具路径。自动选择优先项目 Wrapper。`mvnd` 找不到时使用 `fallback`，默认 `mvn`。`threads` 为非负整数，0 沿用命令或默认值。`parallelEnabled` 显式设为 `false` 时使用单线程，普通 Maven 构建未配置时采用 4。默认执行 `package`，可单独选择 `clean package`。需要跳过测试的项目可显式保留或添加 `-DskipTests`。
 
 ## v1 跨版备份
 
@@ -37,3 +37,7 @@ UTF-8 JSON 对象必填 `version: 1`、`project`、`services`。公共服务使�
 备份只包含有效项目、公共服务及配置字段。草稿箱留在各自应用的本机数据目录；证书、身份、连接、日志内容、运行历史和环境扫描记录不属于交换格式。普通导入通过同名项目合并，覆盖该项目时用预览确认。全量恢复遵循备份中的项目顺序，备份之外的有效项目会从配置中移除。pmc 将已存在的公共服务标签保持在本机原位置，新公共服务标签放到末尾。
 
 Schema 检查形状；应用还会检查重复 JSON 键、跨项目 ID、项目名和 slug 冲突、路径、运行中绑定和磁盘并发修改。应用内的「恢复备份」默认打开 pmc 本机自动备份目录。配置支持先预览和取消；磁盘提交开始后会完成写入或回滚。
+
+在 pmc 0.3.8 中，可按服务选用 `maven.developmentEnabled` 和 `maven.developmentRecipe`。旧配置默认关闭。配方是独立本机文件，请据实际 reactor、JDK、运行参数及就绪端点生成并在隔离环境核对。普通构建线程的界面偏好独立保存在本机。
+
+`maven.installLocally` 是默认关闭的布尔选项。开启后让支持的显式服务构建及项目构建使用 Maven `install`，不改变启动或重启方式。写入前核对 Maven 本地仓库与兼容入口，并用隔离仓库验证。

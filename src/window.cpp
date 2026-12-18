@@ -6,6 +6,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDesktopServices>
+#include <QCryptographicHash>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -20,7 +21,9 @@
 #include <QPainter>
 #include <QRegularExpression>
 #include <QSet>
+#include <QSettings>
 #include <QShortcut>
+#include <QStyleOptionButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -43,29 +46,170 @@ using namespace ui;
 namespace {
 constexpr int idRole = Qt::UserRole;
 const QString dash = QStringLiteral("—");
+const QString offlineMaven = QStringLiteral("PMC_LOCAL_MAVEN");
 const QString offlineMavenThreads = QStringLiteral("PMC_LOCAL_MAVEN_THREADS");
+
+bool isOfflineLauncher(const QString &path)
+{
+    return QFileInfo(QDir::fromNativeSeparators(path)).fileName().compare(
+        QStringLiteral("Invoke-OfflineMaven.ps1"), Qt::CaseInsensitive) == 0;
+}
+
+QString offlineLauncherPath()
+{
+    return QDir(QCoreApplication::applicationDirPath()).filePath("Invoke-OfflineMaven.ps1");
+}
+
+int wrapperMavenArgument(const Command &command)
+{
+    const auto shell = QFileInfo(QDir::fromNativeSeparators(command.program)).completeBaseName().toLower();
+    if (shell != "powershell" && shell != "pwsh")
+        return -1;
+    static const QRegularExpression fileOption("^-File$", QRegularExpression::CaseInsensitiveOption);
+    const int fileFlag = command.arguments.indexOf(fileOption);
+    if (fileFlag < 0 || fileFlag + 1 >= command.arguments.size())
+        return -1;
+    const auto script = command.arguments.at(fileFlag + 1);
+    if (!script.endsWith(".ps1", Qt::CaseInsensitive) || !localPathWithoutLinks(script))
+        return -1;
+    int argument = -1;
+    for (int index = fileFlag + 2; index < command.arguments.size(); ++index) {
+        if (command.arguments.at(index).compare("-Maven", Qt::CaseInsensitive) != 0)
+            continue;
+        if (argument >= 0 || index + 1 >= command.arguments.size())
+            return -1;
+        argument = ++index;
+    }
+    if (argument < 0)
+        return -1;
+    const auto maven = command.arguments.at(argument);
+    if (QFileInfo(QDir::fromNativeSeparators(maven)).fileName().compare("mvn.cmd", Qt::CaseInsensitive) != 0 ||
+        !localPathWithoutLinks(maven) || !QFileInfo(maven).isFile() ||
+        !localPathWithoutLinks(offlineLauncherPath()) || !QFileInfo(offlineLauncherPath()).isFile())
+        return -1;
+    QByteArray source;
+    QString problem;
+    if (!readBytes(script, source, problem, 256 * 1024))
+        return -1;
+    const auto code = QString::fromUtf8(source);
+    static const QRegularExpression mavenCall(
+        R"((?im)^\h*&\h+\$Maven\h+@arguments\h*(?:#[^\r\n]*)?\r?$)");
+    static const QRegularExpression offlineArgs(
+        R"((?im)^\h*\$arguments\h*=\h*@\(\s*['"](?:-o|--offline)['"]\s*,)");
+    return mavenCall.match(code).hasMatch() && offlineArgs.match(code).hasMatch() ? argument : -1;
+}
+
+struct DirectMavenScript {
+    int argument = -1;
+    QString script;
+    QByteArray digest;
+    bool installs = false;
+};
+
+DirectMavenScript directMavenScript(const Command &command)
+{
+    const auto shell = QFileInfo(QDir::fromNativeSeparators(command.program)).completeBaseName().toLower();
+    if (shell != "powershell" && shell != "pwsh")
+        return {};
+    static const QRegularExpression fileOption("^-File$", QRegularExpression::CaseInsensitiveOption);
+    const int option = command.arguments.indexOf(fileOption);
+    if (option < 0 || option + 2 != command.arguments.size())
+        return {};
+    const auto script = command.arguments.at(option + 1);
+    QByteArray bytes;
+    QString error;
+    if (!script.endsWith(".ps1", Qt::CaseInsensitive) || !localPathWithoutLinks(script) ||
+        !readBytes(script, bytes, error, 256 * 1024))
+        return {};
+    const auto source = QString::fromUtf8(bytes);
+    const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+    static const QRegularExpression call(
+        R"((?im)^\h*&\h+'([a-z]:[/\\][^'\r\n]*[/\\]mvn\.cmd)'\h+([^\r\n#]+?)\h*\r?$)");
+    static const QRegularExpression offline(R"((?:^|\h)(?:-o|--offline)(?=\h|$))");
+    static const QRegularExpression threads(R"((?:^|\h)(?:-T|--threads)(?=$|[=\h0-9]))");
+    if (source.contains("MAVEN_ARGS", Qt::CaseInsensitive))
+        return {};
+    auto calls = call.globalMatch(source);
+    if (!calls.hasNext())
+        return {};
+    const auto match = calls.next();
+    const auto arguments = match.captured(2);
+    const auto maven = match.captured(1);
+    if (calls.hasNext() || !offline.match(arguments).hasMatch() || threads.match(arguments).hasMatch() ||
+        !localPathWithoutLinks(maven) || !readBytes(maven, bytes, error, 256 * 1024) ||
+        !bytes.contains("%MAVEN_ARGS% %MAVEN_CMD_LINE_ARGS%"))
+        return {};
+    // Avoid competing inherited thread options. The existing command remains available unchanged.
+    auto mavenArgs = qEnvironmentVariable("MAVEN_ARGS");
+    for (auto it = command.environment.cbegin(); it != command.environment.cend(); ++it) {
+        if (it.key().compare("MAVEN_ARGS", Qt::CaseInsensitive) == 0)
+            mavenArgs = it.value();
+    }
+    if (threads.match(mavenArgs).hasMatch())
+        return {};
+    static const QRegularExpression package(R"((?:^|\h)package$)");
+    static const QRegularExpression context(R"((?im)(?:\$(?:PSScriptRoot|PSCommandPath|MyInvocation)\b|^\h*param\h*\())");
+    return {option + 1, script, digest, package.match(arguments).hasMatch() && !context.match(source).hasMatch()};
+}
+
+bool usesNativeMaven(const Service &service)
+{
+    return service.maven.value("enabled").toBool() ||
+        (service.developmentEnabled() && !service.maven.value("installLocally").toBool());
+}
+
+bool supportsMavenInstall(const Service &service)
+{
+    return service.maven.value("enabled").toBool() || wrapperMavenArgument(service.build) >= 0 ||
+        directMavenScript(service.build).installs ||
+        (!service.build.environment.value(offlineMaven).isEmpty() &&
+         std::any_of(service.build.arguments.cbegin(), service.build.arguments.cend(), isOfflineLauncher));
+}
 
 bool supportsBuildThreads(const Service &service)
 {
     if (service.type != "Java" || !service.canBuild())
         return false;
-    if (service.maven.value("enabled").toBool())
-        return true;
-    return !service.build.environment.value("PMC_LOCAL_MAVEN").isEmpty() &&
-        std::any_of(service.build.arguments.cbegin(), service.build.arguments.cend(), [](const QString &argument) {
-            return QFileInfo(QDir::fromNativeSeparators(argument)).fileName()
-                .compare(QStringLiteral("Invoke-OfflineMaven.ps1"), Qt::CaseInsensitive) == 0;
-        });
+    return usesNativeMaven(service) || wrapperMavenArgument(service.build) >= 0 || directMavenScript(service.build).argument >= 0 ||
+        (!service.build.environment.value(offlineMaven).isEmpty() &&
+         std::any_of(service.build.arguments.cbegin(), service.build.arguments.cend(), isOfflineLauncher));
 }
 
-std::optional<int> chooseBuildThreads(QWidget *parent)
+std::optional<int> configuredBuildThreads(const Service &service)
 {
-    QStringList choices{QStringLiteral("沿用服务配置")};
+    if (usesNativeMaven(service)) {
+        if (!service.maven.value("parallelEnabled").toBool(true))
+            return 1;
+        const auto configured = service.maven.value("threads").toInt();
+        if (configured)
+            return configured >= 1 && configured <= 8 ? configured : 0;
+        for (qsizetype i = 0; i < service.build.arguments.size(); ++i) {
+            const auto arg = service.build.arguments.at(i);
+            if (arg == "-T" || arg == "--threads" || arg.startsWith("-T") || arg.startsWith("--threads="))
+                return 0;
+        }
+    } else if (service.build.environment.contains(offlineMavenThreads)) {
+        const auto configured = service.build.environment.value(offlineMavenThreads).toInt();
+        return configured >= 1 && configured <= 8 ? configured : 0;
+    }
+    return std::nullopt;
+}
+
+QString threadPreferenceKey(const QString &scope, const QString &name)
+{
+    return scope + '/' + QString::fromLatin1(name.toUtf8().toHex());
+}
+
+std::optional<int> chooseBuildThreads(QWidget *parent, QSettings &preferences, const QString &key,
+                                      int initial, const QString &scope)
+{
+    QStringList choices{QStringLiteral("沿用各服务配置，未配置时用 4 线程")};
     for (int threads = 1; threads <= 8; ++threads)
         choices.append(QString::number(threads));
     bool accepted = false;
-    const auto value = QInputDialog::getItem(parent, QStringLiteral("本次构建线程数"),
-        QStringLiteral("Maven 线程数"), choices, 0, false, &accepted);
+    const auto previous = std::clamp(preferences.value(key, initial).toInt(), 0, 8);
+    const auto value = QInputDialog::getItem(parent, QStringLiteral("Maven 构建线程数"),
+        scope, choices, previous, false, &accepted);
     if (!accepted)
         return std::nullopt;
     return choices.indexOf(value);
@@ -73,13 +217,45 @@ std::optional<int> chooseBuildThreads(QWidget *parent)
 
 void applyBuildThreads(Service &service, int threads)
 {
-    if (threads < 1 || !supportsBuildThreads(service))
-        return;
-    if (service.maven.value("enabled").toBool()) {
-        service.maven.insert("parallelEnabled", threads > 1);
-        service.maven.insert("threads", threads);
+    const auto count = threads ? threads : configuredBuildThreads(service).value_or(4);
+    if (usesNativeMaven(service)) {
+        if (count) {
+            service.maven.insert("parallelEnabled", count > 1);
+            service.maven.insert("threads", count);
+        }
     } else {
-        service.build.environment.insert(offlineMavenThreads, QString::number(threads));
+        const auto argument = wrapperMavenArgument(service.build);
+        const auto goal = service.maven.value("installLocally").toBool();
+        const auto direct = argument < 0 ? directMavenScript(service.build) : DirectMavenScript{};
+        if (argument >= 0) {
+            service.build.environment.insert(offlineMaven, service.build.arguments.at(argument));
+            service.build.arguments[argument] = QDir::toNativeSeparators(offlineLauncherPath());
+        }
+        if (direct.argument >= 0 && count) {
+            auto mavenArgs = qEnvironmentVariable("MAVEN_ARGS");
+            for (auto it = service.build.environment.begin(); it != service.build.environment.end(); ++it) {
+                if (it.key().compare("MAVEN_ARGS", Qt::CaseInsensitive) == 0) {
+                    mavenArgs = it.value();
+                    service.build.environment.erase(it);
+                    break;
+                }
+            }
+            service.build.environment.insert("MAVEN_ARGS", mavenArgs + QStringLiteral(" -T %1").arg(count));
+        }
+        if (count)
+            service.build.environment.insert(offlineMavenThreads, QString::number(count));
+        if (goal && direct.installs) {
+            const auto adapter = QDir(QCoreApplication::applicationDirPath()).filePath("Invoke-OfflineMavenInstall.ps1");
+            if (localPathWithoutLinks(adapter) && QFileInfo(adapter).isFile()) {
+                service.build.environment.insert("PMC_MAVEN_WRAPPER", direct.script);
+                service.build.environment.insert("PMC_MAVEN_WRAPPER_SHA256", QString::fromLatin1(direct.digest));
+                service.build.arguments[direct.argument] = QDir::toNativeSeparators(adapter);
+                service.build.environment.insert("PMC_LOCAL_MAVEN_GOAL", "install");
+            }
+        } else if (goal && (argument >= 0 || (!service.build.environment.value(offlineMaven).isEmpty() &&
+                   std::any_of(service.build.arguments.cbegin(), service.build.arguments.cend(), isOfflineLauncher)))) {
+            service.build.environment.insert("PMC_LOCAL_MAVEN_GOAL", "install");
+        }
     }
 }
 
@@ -288,6 +464,7 @@ MainWindow::MainWindow(const QString &dataDirectory, bool loopbackOnly)
     : store(dataDirectory), operationHistory(dataDirectory), runtime(this),
       remoteListener(store, runtime, loopbackOnly), remoteClient(dataDirectory, loopbackOnly)
 {
+    isolatedManager = loopbackOnly;
     runtime.setHistoryPath(QDir(dataDirectory).filePath("service-history.json"));
     runtime.setOperationHistory(operationHistory);
     const auto version = QCoreApplication::applicationVersion();
@@ -385,6 +562,8 @@ MainWindow::MainWindow(const QString &dataDirectory, bool loopbackOnly)
     fileMenu->addAction(QStringLiteral("备份配置…"), this, &MainWindow::exportConfigBackup)->setObjectName("backupCatalog");
     fileMenu->addAction(QStringLiteral("恢复备份…"), this, [this] { selectConfigTransfer(true); })->setObjectName("restoreCatalog");
     fileMenu->addSeparator();
+    fileMenu->addAction(QStringLiteral("检查更新…"), this, &MainWindow::checkForUpdates)
+        ->setObjectName("checkForUpdates");
     fileMenu->addAction(QStringLiteral("关于 pmc"), this, [this, product] {
         QMessageBox::about(this, QStringLiteral("关于 pmc"), product);
     });
@@ -650,9 +829,16 @@ void MainWindow::rebuild()
                     select(s.id);
                     auto service = s;
                     if (action == Action::Build && supportsBuildThreads(service)) {
-                        const auto threads = chooseBuildThreads(this);
-                        if (!threads || configTransferWriting || runtime.batchActive())
+                        QSettings preferences(QDir(store.directory()).filePath("maven-build.ini"), QSettings::IniFormat);
+                        const auto key = threadPreferenceKey("service", s.id);
+                        const auto threads = chooseBuildThreads(this, preferences, key, configuredBuildThreads(service).value_or(4),
+                            QStringLiteral("应用到 %1 的本次构建，并记住该服务的选择。").arg(s.name));
+                        if (!threads || configTransferWriting || runtime.batchActive() || runtime.status(service).busy)
                             return;
+                        preferences.setValue(key, *threads);
+                        preferences.sync();
+                        if (preferences.status() != QSettings::NoError)
+                            error(QStringLiteral("无法保存 Maven 构建线程偏好。"));
                         applyBuildThreads(service, *threads);
                     }
                     runtime.request(service, action);
@@ -689,7 +875,8 @@ void MainWindow::rebuild()
             });
             buttons->addWidget(endProcess);
         }
-        auto *more = button(QStringLiteral("更多 ▾"), "compact");
+        auto *more = button(QStringLiteral("更多"), "compact");
+        more->setObjectName("serviceMore");
         auto *menu = new QMenu(more);
         menu->addAction(QStringLiteral("聚焦日志"), this, [this, s] { openLogs(s.id); });
         if (!s.configFile.isEmpty()) {
@@ -734,6 +921,13 @@ void MainWindow::rebuild()
             remove->setEnabled(allowed && (!state.active || !s.windowsService.isEmpty()));
         });
         more->setMenu(menu);
+        more->ensurePolished();
+        QStyleOptionButton menuStyle;
+        menuStyle.initFrom(more);
+        menuStyle.features = QStyleOptionButton::HasMenu;
+        const auto indicator = more->style()->pixelMetric(QStyle::PM_MenuButtonIndicator, &menuStyle, more);
+        const auto textWidth = more->fontMetrics().horizontalAdvance(more->text());
+        more->setMinimumWidth(std::max(more->sizeHint().width(), textWidth + indicator + 22));
         buttons->addWidget(more);
         buttons->addStretch();
         overview->setCellWidget(row, 7, controls);
@@ -921,6 +1115,28 @@ void MainWindow::updateStatus()
             }
         }
     }
+    int actionsWidth = overview->horizontalHeader()->sectionSizeHint(7);
+    for (int row = 0; row < overview->rowCount(); ++row) {
+        auto *controls = overview->cellWidget(row, 7);
+        if (!controls)
+            continue;
+        const auto *layout = controls->layout();
+        const auto margins = layout->contentsMargins();
+        int rowWidth = margins.left() + margins.right() + 1;
+        int visibleButtons = 0;
+        for (auto *control : controls->findChildren<QPushButton *>()) {
+            if (control->isHidden())
+                continue;
+            control->ensurePolished();
+            const auto textWidth = control->fontMetrics().horizontalAdvance(control->text());
+            rowWidth += std::max({control->sizeHint().width(), control->minimumWidth(), textWidth + 22});
+            ++visibleButtons;
+        }
+        rowWidth += std::max(0, visibleButtons - 1) * layout->spacing();
+        actionsWidth = std::max(actionsWidth, rowWidth);
+    }
+    if (overview->columnWidth(7) != actionsWidth)
+        overview->setColumnWidth(7, actionsWidth);
     QTreeWidgetItemIterator it(tree);
     for (; *it; ++it) {
         const auto state = states.constFind((*it)->data(0, idRole).toString());
@@ -1296,6 +1512,25 @@ void MainWindow::editService(Service entry)
             return check;
         };
         auto *enabled = flag(QStringLiteral("启用项目 Maven 构建"), "enabled");
+        auto *install = flag(QStringLiteral("安装到本地 Maven 仓库"), "installLocally");
+        auto *goalPreview = new QLabel;
+        goalPreview->setWordWrap(true);
+        fields.addRow(QStringLiteral("普通构建目标"), goalPreview);
+        auto candidate = entry;
+        candidate.build.program = build.first->text().trimmed();
+        candidate.build.arguments = build.second->toPlainText().split(u'\n', Qt::SkipEmptyParts);
+        candidate.maven.remove("enabled");
+        const bool compatibleScript = supportsMavenInstall(candidate);
+        const auto updateGoal = [=] {
+            const bool supported = compatibleScript || enabled->isChecked();
+            install->setEnabled(supported || install->isChecked());
+            goalPreview->setText(!supported ? QStringLiteral("沿用原命令。脚本未声明可切换的离线 Maven 调用。")
+                : install->isChecked() ? QStringLiteral("显式构建使用 install，启动与重启沿用原设置。")
+                : QStringLiteral("沿用 package 或当前增量开发构建设置。"));
+        };
+        connect(install, &QCheckBox::toggled, &options, updateGoal);
+        connect(enabled, &QCheckBox::toggled, &options, updateGoal);
+        updateGoal();
         auto *root = value(QStringLiteral("Reactor 根目录"), "root");
         auto *tool = value(QStringLiteral("工具"), "executable");
         tool->setPlaceholderText(QStringLiteral("auto / wrapper / mvn / mvnd / 本机工具路径"));
@@ -1304,11 +1539,20 @@ void MainWindow::editService(Service entry)
         auto *repository = value(QStringLiteral("Maven 本地仓库"), "repository");
         auto *settings = value(QStringLiteral("settings.xml"), "settings");
         auto *jar = value(QStringLiteral("JAR 路径"), "jar");
+        auto *developmentRecipe = value(QStringLiteral("开发运行配置 JSON"), "developmentRecipe");
+        auto *development = flag(QStringLiteral("启用增量编译和类路径启动"), "developmentEnabled");
+        const auto updateDevelopment = [=] {
+            development->setEnabled(!developmentRecipe->text().trimmed().isEmpty() || development->isChecked());
+        };
+        connect(developmentRecipe, &QLineEdit::textChanged, &options, updateDevelopment);
+        connect(development, &QCheckBox::toggled, &options, updateDevelopment);
+        updateDevelopment();
         auto *clean = flag(QStringLiteral("默认完整构建"), "cleanByDefault");
         auto *parallel = flag(QStringLiteral("启用并行构建"), "parallelEnabled");
+        parallel->setChecked(entry.maven.value("parallelEnabled").toBool(true));
         auto *threads = new QSpinBox;
         threads->setRange(0, std::numeric_limits<int>::max());
-        threads->setSpecialValueText(QStringLiteral("沿用参数，未指定时为 2"));
+        threads->setSpecialValueText(QStringLiteral("沿用参数，未指定时为 4"));
         threads->setValue(entry.maven.value("threads").toInt());
         fields.addRow(QStringLiteral("线程数"), threads);
         auto *duration = flag(QStringLiteral("记录构建耗时"), "recordDuration");
@@ -1319,7 +1563,7 @@ void MainWindow::editService(Service entry)
         connect(actions, &QDialogButtonBox::rejected, &options, &QDialog::reject);
         if (options.exec() != QDialog::Accepted)
             return;
-        for (auto *line : {root, tool, fallback, repository, settings, jar}) {
+        for (auto *line : {root, tool, fallback, repository, settings, jar, developmentRecipe}) {
             if (line->text().trimmed().isEmpty())
                 entry.maven.remove(line->objectName());
             else
@@ -1327,6 +1571,14 @@ void MainWindow::editService(Service entry)
         }
         for (auto *check : {enabled, clean, parallel, duration, fastStartup})
             entry.maven.insert(check->objectName(), check->isChecked());
+        if (install->isChecked())
+            entry.maven.insert("installLocally", true);
+        else
+            entry.maven.remove("installLocally");
+        if (development->isChecked())
+            entry.maven.insert("developmentEnabled", true);
+        else
+            entry.maven.remove("developmentEnabled");
         if (threads->value())
             entry.maven.insert("threads", threads->value());
         else
@@ -1419,12 +1671,30 @@ void MainWindow::batch(Action action)
     if (action == Action::Build) {
         if (!projectBuildButton->isEnabled())
             return;
-        if (std::any_of(list.cbegin(), list.cend(), supportsBuildThreads)) {
-            const auto threads = chooseBuildThreads(this);
-            if (!threads || !projectBuildButton->isEnabled())
+        QList<int> compatible;
+        int initial = 4;
+        for (int index = 0; index < list.size(); ++index) {
+            if (supportsBuildThreads(list.at(index))) {
+                compatible.append(index);
+                if (configuredBuildThreads(list.at(index)).has_value())
+                    initial = 0;
+            }
+        }
+        if (!compatible.isEmpty()) {
+            const auto projectName = activeProject;
+            QSettings preferences(QDir(store.directory()).filePath("maven-build.ini"), QSettings::IniFormat);
+            const auto key = threadPreferenceKey("project", projectName);
+            const auto threads = chooseBuildThreads(this, preferences, key, initial,
+                QStringLiteral("应用到 %1 的 %2 项可设线程的 Maven 服务，并记住此项目的选择。")
+                    .arg(projectName).arg(compatible.size()));
+            if (!threads || activeProject != projectName || !projectBuildButton->isEnabled())
                 return;
-            for (auto &service : list)
-                applyBuildThreads(service, *threads);
+            preferences.setValue(key, *threads);
+            preferences.sync();
+            if (preferences.status() != QSettings::NoError)
+                error(QStringLiteral("无法保存 Maven 构建线程偏好。"));
+            for (const auto index : compatible)
+                applyBuildThreads(list[index], *threads);
         }
         projectBuild = list;
     }

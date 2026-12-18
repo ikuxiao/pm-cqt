@@ -21,6 +21,8 @@ class QTabBar;
 class QTableWidget;
 class QTreeWidget;
 
+namespace lp { class UpdateDownload; }
+
 class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(const QString &dataDirectory, bool loopbackOnly = false);
@@ -83,6 +85,9 @@ private:
     void refreshGit(bool manual = false);
     void changeBranch(const lp::GitState &state, const QString &branch);
     void palette();
+    void checkForUpdates();
+    void showUpdateDialog(lp::UpdateDownload &download, bool installed);
+    friend class UiTests;
     void exitApp(bool restart = false);
     void say(const QString &message);
     void error(const QString &message);
@@ -100,6 +105,7 @@ private:
     bool drawerAll = false, configReady = false;
     bool dockerDesktopOperation = false, nginxOperation = false;
     bool configTransferBusy = false, configTransferWriting = false;
+    bool isolatedManager = false;
     std::function<void(const QList<lp::NginxRoute> &, quint32, bool)> applyNginxConfiguration;
     lp::ConfigFile openedConfig;
     lp::Environment currentEnvironment;

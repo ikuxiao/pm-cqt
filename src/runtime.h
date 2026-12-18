@@ -128,6 +128,8 @@ private:
         QDateTime mavenStartedAt, runningJarBuiltAt, pendingJarBuiltAt;
         QString stagedJar, runningJar;
         bool jarAfterBuild = false, jarStarting = false, jarRollingBack = false, jarRollbackPending = false;
+        QString developmentArtifact;
+        bool launchAfterDevelopment = false;
         QProcess *auxiliary = nullptr;
         QProcess *healthProbe = nullptr;
         QNetworkReply *readinessProbe = nullptr;
@@ -176,6 +178,7 @@ private:
     void finishStop(const Service &service);
     void finishBuild(const Service &service, bool success, const QString &message, OperationResult failure = OperationResult::Failed);
     void startMavenBuild(const Service &service, const MavenInvocation &invocation);
+    void startMavenDevelopment(const Service &service, bool launch);
     bool stageJar(const Service &service, QString &error);
     void switchJar(const Service &service);
     void recordMavenDuration(const QString &id, bool build, bool success, qint64 duration, const QString &reason = {});

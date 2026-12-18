@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(pmc VERSION 0.3.7 LANGUAGES CXX)
+project(pmc VERSION 0.3.8 LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "pmc targets Windows x64")
@@ -15,15 +15,28 @@ set(CMAKE_AUTOMOC ON)
 
 add_library(localpulse_core STATIC
     src/storage.cpp src/runtime.cpp src/operation_history.cpp src/log_archive.cpp src/managed_process.cpp src/maven.cpp src/maven_lock.cpp src/windows.cpp src/workspace.cpp src/nginx.cpp src/remote.cpp src/docker_monitor.cpp)
+target_sources(localpulse_core PRIVATE src/update_release.cpp src/update_download.cpp)
 target_include_directories(localpulse_core PUBLIC src)
 target_compile_definitions(localpulse_core PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(localpulse_core PUBLIC Qt6::Core PRIVATE Qt6::Network OpenSSL::Crypto LibArchive::LibArchive advapi32 iphlpapi psapi shell32 ws2_32)
 
 add_library(localpulse_ui STATIC src/window.cpp src/pages.cpp src/operation_page.cpp src/log_history_page.cpp src/nginx_page.cpp src/remote_page.cpp src/transfer_page.cpp src/command_editor.cpp src/docker_page.cpp)
+target_sources(localpulse_ui PRIVATE src/update_dialog.cpp)
 target_link_libraries(localpulse_ui PUBLIC localpulse_core Qt6::Widgets Qt6::Concurrent)
+target_link_libraries(localpulse_ui PRIVATE Qt6::Network)
 qt_add_executable(pmc WIN32 src/main.cpp assets/LocalPulse.rc)
+qt_add_resources(pmc pmc_update_script PREFIX "/pmc-update" BASE installer FILES installer/Apply-Update.ps1)
 configure_file(assets/version.h.in generated/pmc_build_version.h @ONLY)
-set_property(SOURCE assets/LocalPulse.rc APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/LocalPulse.ico")
+configure_file(installer/Invoke-MavenDevelopment.ps1 Invoke-MavenDevelopment.ps1 COPYONLY)
+configure_file(installer/Invoke-OfflineMavenInstall.ps1 Invoke-OfflineMavenInstall.ps1 COPYONLY)
+configure_file(installer/guide/Invoke-OfflineMaven.ps1 Invoke-OfflineMaven.ps1 COPYONLY)
+configure_file(installer/LocalBuildOffline.java LocalBuildOffline.java COPYONLY)
+install(FILES installer/Invoke-MavenDevelopment.ps1 installer/LocalBuildOffline.java
+    installer/Invoke-OfflineMavenInstall.ps1
+    installer/guide/Invoke-OfflineMaven.ps1 DESTINATION .)
+set_property(SOURCE assets/LocalPulse.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/LocalPulse.ico"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/pmc_build_version.h")
 target_include_directories(pmc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/assets" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(pmc PRIVATE localpulse_ui Qt6::Network)
 
@@ -51,6 +64,9 @@ install(RUNTIME_DEPENDENCY_SET localpulse_runtime
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test Network)
+    add_executable(pmc_update_tests tests/update_tests.cpp)
+    target_link_libraries(pmc_update_tests PRIVATE localpulse_core Qt6::Test Qt6::Network)
+    add_test(NAME pmc.update COMMAND pmc_update_tests)
     add_executable(localpulse_fixture tests/fixture.cpp)
     target_link_libraries(localpulse_fixture PRIVATE localpulse_core Qt6::Network)
     add_executable(localpulse_tests tests/core_tests.cpp)
@@ -67,9 +83,13 @@ if(BUILD_TESTING)
     add_executable(localpulse_ui_tests tests/ui_tests.cpp)
     target_link_libraries(localpulse_ui_tests PRIVATE localpulse_ui Qt6::Test Qt6::Network)
     target_compile_definitions(localpulse_ui_tests PRIVATE
+        PMC_TEST_VERSION="${PROJECT_VERSION}"
         PMC_CONFIG_TRANSFER_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/.agents/skills/pm-config/assets/examples"
         PMC_OBSERVE_SAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/installer/guide/examples/observe.json")
     add_dependencies(localpulse_ui_tests localpulse_fixture)
+    add_test(NAME pmc.update-ui COMMAND localpulse_ui_tests updateDialog -platform windows
+        -o pmc.update-ui.txt,txt -o -,txt)
+    set_tests_properties(pmc.update-ui PROPERTIES TIMEOUT 25)
     add_test(NAME localpulse.ui COMMAND localpulse_ui_tests workflows projectBuildControls chooseMavenThreadsForBuild projectTabOverflow projectTrashDialog mysqlSwitch endExternalListener dockerDesktopControls -platform offscreen
         -o localpulse.ui.txt,txt -o -,txt)
     set_tests_properties(localpulse.ui PROPERTIES TIMEOUT 50)
@@ -92,7 +112,7 @@ if(BUILD_TESTING)
     set_tests_properties(pmc.maven-ui PROPERTIES TIMEOUT 25)
     add_test(NAME pmc.maven COMMAND localpulse_tests mavenBuildsAndLocks -o pmc.maven.txt,txt -o -,txt)
     set_tests_properties(pmc.maven PROPERTIES TIMEOUT 45)
-    add_test(NAME pmc.commands COMMAND localpulse_tests commandEditingAndRestart commandCancellation logPrivacy -o pmc.commands.txt,txt -o -,txt)
+    add_test(NAME pmc.commands COMMAND localpulse_tests commandEditingAndRestart commandCancellation logPrivacy encodedLogs -o pmc.commands.txt,txt -o -,txt)
     set_tests_properties(pmc.commands PROPERTIES TIMEOUT 45)
     add_test(NAME pmc.command-editor COMMAND localpulse_ui_tests commandEditor -platform windows
         -o pmc.command-editor.txt,txt -o -,txt)

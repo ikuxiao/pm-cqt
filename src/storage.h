@@ -35,9 +35,13 @@ struct Service {
     QString readinessPath;
     QString mysqlRole, windowsService;
     int mysqlPort = 0;
+    bool developmentEnabled() const {
+        return !observe && type == "Java" && windowsService.isEmpty() &&
+               maven.value("developmentEnabled").toBool();
+    }
     bool canBuild() const {
         return !observe && windowsService.isEmpty() &&
-               (build.present() || (type == "Java" && maven.value("enabled").toBool()));
+               (build.present() || developmentEnabled() || (type == "Java" && maven.value("enabled").toBool()));
     }
     bool operator==(const Service &) const = default;
 };

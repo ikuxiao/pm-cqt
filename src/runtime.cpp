@@ -854,12 +854,23 @@ void Runtime::execute(const Service &s, Action action, MavenBuild mode, bool con
             finishBuild(s, false, QStringLiteral("服务操作正在执行。"));
             return;
         }
+        const bool install = mode == MavenBuild::Default && s.maven.value("installLocally").toBool();
+        if (mode == MavenBuild::Default && s.developmentEnabled() && !install) {
+            startMavenDevelopment(s, false);
+            return;
+        }
         MavenInvocation maven;
         QString error;
         if (!prepareMavenInvocation(s, mode, maven, error)) {
             finishBuild(s, false, error);
             return;
         }
+        if (install && !maven.native && s.build.environment.value("PMC_LOCAL_MAVEN_GOAL") != "install") {
+            finishBuild(s, false, QStringLiteral("当前构建命令不支持本地 Maven install。请关闭安装开关，或配置兼容的 Maven 构建。"));
+            return;
+        }
+        if (install)
+            append(s, "INFO", QStringLiteral("Maven 构建目标：install（本地仓库）"));
         if (!maven.root.isEmpty()) {
             startMavenBuild(s, maven);
             return;
@@ -929,6 +940,17 @@ void Runtime::execute(const Service &s, Action action, MavenBuild mode, bool con
     if (!continued)
         run.serviceOperation = operation;
     run.error.clear();
+    if (s.developmentEnabled() && (action == Action::Restart || (action == Action::Start && !run.main && !run.pendingStart))) {
+        if (run.pendingStart || (run.main && run.runningJar.isEmpty())) {
+            run.error = QStringLiteral("当前进程还无法回退。请先完成启动，或停止后再首次启动开发模式。");
+            append(s, "WARN", run.error);
+            finishLifecycle(s, false);
+            return;
+        }
+        run.buildOperation = std::exchange(run.serviceOperation, 0);
+        startMavenDevelopment(s, true);
+        return;
+    }
     switch (action) {
     case Action::Start:
         if (!run.main)
@@ -1326,6 +1348,9 @@ void Runtime::runCommand(const Service &s, const Command &command, Action action
         run.buildState = BuildState::Building;
         run.buildError.clear();
         append(s, "INFO", QStringLiteral("开始构建。"));
+        const auto threads = command.environment.value("PMC_LOCAL_MAVEN_THREADS");
+        if (!threads.isEmpty())
+            append(s, "INFO", QStringLiteral("已向 Maven 包装命令传入线程数：%1").arg(threads));
     } else if (action == Action::Restart) {
         append(s, "INFO", QStringLiteral("执行独立重启命令，托管 PID %1。").arg(run.main->identity().pid));
     }
@@ -1459,6 +1484,31 @@ void Runtime::startMavenBuild(const Service &s, const MavenInvocation &invocatio
     append(s, "INFO", QStringLiteral("开始 Maven 构建。"));
     processTimer.start();
     emit changed();
+}
+
+void Runtime::startMavenDevelopment(const Service &s, bool launch)
+{
+    auto &run = runs[s.id];
+    const QDir directory(QDir(processDirectory(s)).filePath("jars"));
+    if (!localPath(directory.path()) || !QDir().mkpath(directory.path()) ||
+        !localPathWithoutLinks(directory.path())) {
+        finishBuild(s, false, QStringLiteral("无法创建本机开发构建产物目录。"));
+        return;
+    }
+    const auto artifact = directory.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".args");
+    MavenInvocation invocation;
+    QString error;
+    if (!prepareMavenDevelopment(s, artifact, invocation, error)) {
+        finishBuild(s, false, error);
+        return;
+    }
+    run.developmentArtifact = artifact;
+    run.launchAfterDevelopment = launch;
+    startMavenBuild(s, invocation);
+    if (!run.mavenBuild) {
+        run.developmentArtifact.clear();
+        run.launchAfterDevelopment = false;
+    }
 }
 
 bool Runtime::stageJar(const Service &s, QString &error)
@@ -1804,7 +1854,7 @@ void Runtime::inspectProcesses()
                     }
                     const auto marker = line.indexOf("Building jar: ");
                     if (marker >= 0) {
-                        const auto produced = QDir::fromNativeSeparators(QString::fromUtf8(line.sliced(marker + 14).trimmed()));
+                        const auto produced = QDir::fromNativeSeparators(decodeLogBytes(line.sliced(marker + 14).trimmed()));
                         const auto expected = QDir::cleanPath(mavenJarPath(s));
                         const bool expectedJar = QDir::cleanPath(produced).compare(expected, Qt::CaseInsensitive) == 0;
                         it->mavenJarProduced |= expectedJar;
@@ -1826,6 +1876,26 @@ void Runtime::inspectProcesses()
                 if (s.maven.value("recordDuration").toBool())
                     message += QStringLiteral(" 总计 %1 ms，编译及打包分项不可用。").arg(clock.elapsed() - it->mavenStarted);
                 auto success = !it->mavenCancelled && *exit == 0;
+                if (!it->developmentArtifact.isEmpty()) {
+                    const auto artifact = std::exchange(it->developmentArtifact, {});
+                    const bool launch = std::exchange(it->launchAfterDevelopment, false);
+                    const QFileInfo result(artifact);
+                    success = success && result.isFile() && result.size() > 0 && localPathWithoutLinks(artifact);
+                    if (success && launch) {
+                        it->stagedJar = artifact;
+                        it->pendingJarBuiltAt = result.lastModified().toUTC();
+                        it->buildState = BuildState::Succeeded;
+                        buildTimes.insert(s.id, QDateTime::currentDateTimeUtc());
+                        if (s.maven.value("recordDuration").toBool())
+                            recordMavenDuration(s.id, true, true, clock.elapsed() - it->mavenStarted);
+                        saveHistory();
+                        switchJar(s);
+                        continue;
+                    }
+                    QFile::remove(artifact);
+                    if (!success && *exit == 0 && !it->mavenCancelled)
+                        message = QStringLiteral("开发构建未生成可启动的类路径，保留原服务。");
+                }
                 if (std::exchange(it->jarAfterBuild, false) && success) {
                     const QFileInfo artifact(mavenJarPath(s));
                     const auto fresh = it->mavenJarProduced && artifact.lastModified().toUTC() >= it->mavenStartedAt;
@@ -2144,8 +2214,8 @@ void Runtime::consume(const Service &s, QByteArray &pending, const QByteArray &d
         const auto available = (newline < 0 ? pending.size() : newline) - start;
         if (newline < 0 && available <= maxLine && !flush)
             break;
-        const auto count = std::min<qsizetype>(available, maxLine);
-        auto text = QString::fromUtf8(pending.constData() + start, count);
+        auto count = std::min<qsizetype>(available, maxLine);
+        auto text = decodeLogBytes(QByteArrayView(pending.constData() + start, count), available > count ? &count : nullptr);
         if (text.endsWith(u'\r'))
             text.chop(1);
         if (!text.isEmpty())

@@ -297,7 +297,6 @@ QWidget *MainWindow::overviewPage()
     overview->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     overview->horizontalHeader()->setStretchLastSection(false);
     overview->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Fixed);
-    overview->setColumnWidth(7, 237);
     overview->horizontalHeader()->moveSection(10, 7);
     overview->setColumnWidth(10, 170);
     connect(overview, &QTableWidget::currentCellChanged, this, [this](int row) {

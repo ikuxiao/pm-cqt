@@ -13,6 +13,7 @@
 #include <QLockFile>
 #include <QMessageBox>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QStandardPaths>
 #include <QSslSocket>
@@ -28,6 +29,24 @@ void writeResult(FILE *stream, const QJsonObject &object)
         output.write(QJsonDocument(object).toJson(QJsonDocument::Compact) + "\n");
         output.flush();
     }
+}
+
+QString verifiedUpdateReceipt(const QString &path)
+{
+    const QFileInfo requested(path);
+    const QFileInfo stage(requested.absolutePath());
+    const auto parent = QFileInfo(stage.absolutePath()).canonicalFilePath();
+    const auto temporaryRoot = QFileInfo(QDir::tempPath()).canonicalFilePath();
+    const auto stageName = stage.fileName();
+    const QRegularExpression pattern("^pmc-update-[A-Za-z0-9]{6}$");
+    if (!QDir::isAbsolutePath(path) || requested.fileName() != "application-ready.json" ||
+        requested.exists() || requested.isSymLink() || temporaryRoot.isEmpty() ||
+        parent.compare(temporaryRoot, Qt::CaseInsensitive) != 0 ||
+        !pattern.match(stageName).hasMatch() || !stage.isDir() ||
+        !lp::localPathWithoutLinks(stage.absoluteFilePath())) {
+        return {};
+    }
+    return requested.absoluteFilePath();
 }
 
 int checkConfig(const QString &root)
@@ -79,6 +98,8 @@ int main(int argc, char **argv)
     QCommandLineOption isolatedOption("isolated", "Use a separate instance in an existing temporary data directory with loopback-only remote access.");
     QCommandLineOption mavenLockOption("test-maven-lock", "Acquire the Maven reactor lock and hold it for the requested test duration.", "directory");
     QCommandLineOption holdOption("hold-ms", "Test lock hold duration from 0 through 60000 ms.", "milliseconds", "0");
+    QCommandLineOption receiptOption("update-receipt", "Record that the updated window opened.", "file");
+    receiptOption.setFlags(QCommandLineOption::HiddenFromHelp);
     parser.addOption(dataOption);
     parser.addOption(smokeOption);
     parser.addOption(checkOption);
@@ -87,6 +108,7 @@ int main(int argc, char **argv)
     parser.addOption(isolatedOption);
     parser.addOption(mavenLockOption);
     parser.addOption(holdOption);
+    parser.addOption(receiptOption);
     parser.process(app);
 
     if (parser.isSet(mavenLockOption)) {
@@ -117,6 +139,9 @@ int main(int argc, char **argv)
     const bool server = parser.isSet(serverOption);
     const bool listen = parser.isSet(listenOption) || server;
     const bool isolated = parser.isSet(isolatedOption);
+    const auto updateReceipt = parser.isSet(receiptOption) ? verifiedUpdateReceipt(parser.value(receiptOption)) : QString{};
+    if (parser.isSet(receiptOption) && (updateReceipt.isEmpty() || smoke || server))
+        return 1;
     if (listen && smoke)
         return 1;
     if (isolated) {
@@ -194,6 +219,14 @@ int main(int argc, char **argv)
             app.setQuitOnLastWindowClosed(false);
         else
             window.show();
+        if (!updateReceipt.isEmpty()) {
+            QTimer::singleShot(0, &window, [&] {
+                const QJsonObject ready{{"version", app.applicationVersion()}, {"pid", app.applicationPid()}};
+                QString error;
+                if (!lp::writeBytes(updateReceipt, QJsonDocument(ready).toJson(QJsonDocument::Compact), error))
+                    app.exit(1);
+            });
+        }
         if (smoke)
             QTimer::singleShot(300, &app, &QCoreApplication::quit);
         result = app.exec();

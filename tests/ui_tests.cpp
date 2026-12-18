@@ -1,8 +1,12 @@
 #include "window.h"
+#include "update_download.h"
+#include "update_fixture.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -69,8 +73,12 @@ bool gitCommand(const QString &dir, const QStringList &arguments)
 class UiTests : public QObject {
     Q_OBJECT
 private slots:
+    void initTestCase() { QCoreApplication::setApplicationVersion(PMC_TEST_VERSION); }
+    void updateDialog_data();
+    void updateDialog();
     void workflows();
     void projectBuildControls();
+    void chooseMavenThreadsForBuild_data();
     void chooseMavenThreadsForBuild();
     void reloadConfiguration();
     void reloadJunctionCommands();
@@ -91,6 +99,85 @@ private slots:
 private:
     QUrl openedLog;
 };
+
+void UiTests::updateDialog_data()
+{
+    QTest::addColumn<QString>("releaseVersion");
+    QTest::addColumn<bool>("installed");
+    QTest::addColumn<bool>("directUpdate");
+    QTest::addColumn<QString>("statusText");
+    const auto current = QVersionNumber::fromString(QCoreApplication::applicationVersion());
+    const auto next = QVersionNumber(current.majorVersion(), current.minorVersion(), current.microVersion() + 1).toString();
+    QTest::newRow("newer-installed") << next << true << true << QStringLiteral("点击直接更新");
+    QTest::newRow("newer-portable") << next << false << false << QStringLiteral("便携版");
+    QTest::newRow("same") << current.toString() << true << false << QStringLiteral("正式版相同");
+    QTest::newRow("older") << QString("0.0.1") << true << false << QStringLiteral("不会降级");
+}
+
+void UiTests::updateDialog()
+{
+    QFETCH(QString, releaseVersion);
+    QFETCH(bool, installed);
+    QFETCH(bool, directUpdate);
+    QFETCH(QString, statusText);
+    qputenv("LOCALPULSE_NO_TRAY", "1");
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    MainWindow window(data.path(), true);
+    window.show();
+
+    const auto name = "pmc-Setup-" + releaseVersion + "-x64.exe";
+    const auto url = "https://github.com/ikuxiao/pm-cqt/releases/download/v" + releaseVersion + '/' + name;
+    const auto digest = QCryptographicHash::hash("correct", QCryptographicHash::Sha256).toHex();
+    const auto asset = QJsonObject{{"name", name}, {"state", "uploaded"}, {"browser_download_url", url},
+                                   {"size", 7}, {"digest", "sha256:" + QString::fromLatin1(digest)}};
+    const auto release = QJsonObject{{"tag_name", "v" + releaseVersion}, {"draft", false}, {"prerelease", false},
+                                      {"assets", QJsonArray{asset}}, {"body", QStringLiteral("示例正式版说明")}};
+    const auto payload = QJsonDocument(release).toJson();
+    pmc_test::FixtureNetwork network;
+    network.payload = payload;
+    lp::UpdateDownload download(network);
+
+    bool captured = false;
+    int step = 0;
+    QTimer visit;
+    visit.setInterval(25);
+    connect(&visit, &QTimer::timeout, &window, [&] {
+        auto *dialog = find<QDialog>(&window, "pmcUpdateDialog");
+        auto *status = find<QLabel>(dialog, "updateStatus");
+        auto *retry = find<QPushButton>(dialog, "retryUpdate");
+        auto *direct = find<QPushButton>(dialog, "directUpdate");
+        if (!status || !retry || !direct || !retry->isEnabled())
+            return;
+        if (step == 1) {
+            if (!status->text().contains(QStringLiteral("校验")))
+                return;
+            step = 2;
+            network.payload = payload;
+            retry->click();
+            return;
+        }
+        if (!status->text().contains(statusText) || !direct->isVisible() || direct->isEnabled() != directUpdate)
+            return;
+        if (directUpdate && step == 0) {
+            step = 1;
+            network.payload = "corrupt";
+            direct->click();
+            return;
+        }
+        captured = screenshot(*dialog, "update-" + QString::fromLatin1(QTest::currentDataTag()));
+        dialog->reject();
+    });
+    QTimer::singleShot(5000, &window, [&] {
+        if (auto *dialog = find<QDialog>(&window, "pmcUpdateDialog"))
+            dialog->reject();
+    });
+    visit.start();
+    window.showUpdateDialog(download, installed);
+    QVERIFY(captured);
+    QCOMPARE(step, directUpdate ? 2 : 0);
+    QCOMPARE(network.requested, lp::updateReleaseEndpoint());
+}
 
 void UiTests::operationHistoryAndLogs()
 {
@@ -476,7 +563,24 @@ void UiTests::commandEditor()
                 directory->setText(alternateDirectory);
                 find<QPushButton>(dialog, "previewCommand")->click();
                 QVERIFY(preview->toPlainText().contains(QDir::toNativeSeparators(alternateDirectory)));
-                QVERIFY(screenshot(*dialog, "pmc-command-editor"));
+                if (qEnvironmentVariableIsSet("LOCALPULSE_SCREENSHOTS")) {
+                    auto *variable = qobject_cast<QLineEdit *>(environment->cellWidget(0, 0));
+                    const auto setArguments = [&](const QStringList &contents) {
+                        for (qsizetype row = 0; row < contents.size(); ++row)
+                            qobject_cast<QLineEdit *>(arguments->cellWidget(int(row), 0))->setText(contents.at(row));
+                    };
+                    directory->setText(QDir::rootPath());
+                    programEdit->setText("cmd.exe");
+                    setArguments({"/d", "/c", "echo demo"});
+                    variable->setText("DEMO_MODE");
+                    find<QPushButton>(dialog, "previewCommand")->click();
+                    const bool captured = screenshot(*dialog, "pmc-command-editor");
+                    directory->setText(alternateDirectory);
+                    programEdit->setText(program);
+                    setArguments(values);
+                    variable->setText("DEMO_TOKEN");
+                    QVERIFY(captured);
+                }
                 for (const auto &[index, key] : {std::pair{0, "build"}, {1, "start"}, {2, "stop"}}) {
                     tabs->setCurrentIndex(index);
                     auto *editor = tabs->currentWidget();
@@ -542,6 +646,8 @@ void UiTests::commandEditor()
     menu->popup(controls->mapToGlobal(QPoint(0, controls->height())));
     QVERIFY(cancel->isVisible());
     QVERIFY(!action()->isEnabled());
+    if (qEnvironmentVariableIsSet("LOCALPULSE_SCREENSHOTS"))
+        QTest::qWait(180);
     QVERIFY(screenshot(*menu, "pmc-command-cancel"));
     cancel->trigger();
     menu->hide();
@@ -568,49 +674,76 @@ void UiTests::mavenOptions()
     MainWindow window(temp.path(), true);
     window.resize(1450, 860);
     window.show();
-    auto *table = find<QTableWidget>(&window, "overviewTable");
-    QVERIFY(table && table->cellWidget(0, 7));
-    const auto menus = table->cellWidget(0, 7)->findChildren<QMenu *>();
-    QVERIFY(!menus.isEmpty());
-    auto *menu = menus.first();
-    QAction *edit = nullptr;
-    for (auto *action : menu->actions()) {
-        if (action->text() == QStringLiteral("编辑服务"))
-            edit = action;
-    }
-    QVERIFY(edit);
-    bool captured = false;
-    QTimer timer;
-    timer.setInterval(50);
-    connect(&timer, &QTimer::timeout, &window, [&] {
-        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-        if (!dialog)
-            return;
-        if (dialog->objectName() == "serviceDialog") {
-            if (auto *options = find<QPushButton>(dialog, "mavenOptions")) {
-                QTimer::singleShot(0, options, &QPushButton::click);
-            }
-        } else if (dialog->windowTitle() == QStringLiteral("Maven 选项")) {
-            captured = screenshot(*dialog, "maven-options");
-            timer.stop();
-            dialog->reject();
+    QVERIFY(!service.developmentEnabled());
+    QVERIFY(!service.maven.value("installLocally").toBool());
+    for (const bool enable : {true, false}) {
+        auto *table = find<QTableWidget>(&window, "overviewTable");
+        QVERIFY(table && table->cellWidget(0, 7));
+        const auto menus = table->cellWidget(0, 7)->findChildren<QMenu *>();
+        QVERIFY(!menus.isEmpty());
+        QAction *edit = nullptr;
+        for (auto *action : menus.first()->actions()) {
+            if (action->text() == QStringLiteral("编辑服务"))
+                edit = action;
         }
-    });
-    QTimer::singleShot(5000, &window, [] {
-        if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
-            modal->reject();
-    });
-    timer.start();
-    QTimer close;
-    connect(&close, &QTimer::timeout, &window, [&] {
-        if (captured) {
+        QVERIFY(edit);
+        bool opened = false, optionsSaved = false, captured = false;
+        QTimer timer;
+        timer.setInterval(50);
+        connect(&timer, &QTimer::timeout, &window, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            if (dialog->objectName() == "serviceDialog") {
+                if (!opened) {
+                    opened = true;
+                    if (auto *options = find<QPushButton>(dialog, "mavenOptions"))
+                        QTimer::singleShot(0, options, &QPushButton::click);
+                } else if (optionsSaved) {
+                    if (auto *save = find<QPushButton>(dialog, "saveService"))
+                        QTimer::singleShot(0, save, &QPushButton::click);
+                }
+            } else if (dialog->windowTitle() == QStringLiteral("Maven 选项")) {
+                auto *recipe = find<QLineEdit>(dialog, "developmentRecipe");
+                auto *toggle = find<QCheckBox>(dialog, "developmentEnabled");
+                auto *install = find<QCheckBox>(dialog, "installLocally");
+                auto *actions = dialog->findChild<QDialogButtonBox *>();
+                if (!recipe || !toggle || !install || !actions || toggle->isChecked() == enable)
+                    return;
+                QCOMPARE(install->isChecked(), !enable);
+                recipe->setText(temp.filePath("synthetic-recipe.json"));
+                toggle->setChecked(enable);
+                install->setChecked(enable);
+                captured = true;
+                if (enable && qEnvironmentVariableIsSet("LOCALPULSE_SCREENSHOTS")) {
+                    auto *root = find<QLineEdit>(dialog, "root");
+                    QVERIFY(root);
+                    root->setText("C:/dev/example-reactor");
+                    recipe->setText("C:/dev/config/example-maven.json");
+                    QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+                    captured = screenshot(*dialog, "maven-options");
+                    root->setText(temp.path());
+                    recipe->setText(temp.filePath("synthetic-recipe.json"));
+                }
+                optionsSaved = true;
+                QTimer::singleShot(0, actions->button(QDialogButtonBox::Ok), &QPushButton::click);
+            }
+        });
+        QTimer watchdog;
+        connect(&watchdog, &QTimer::timeout, &window, [] {
             if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
                 modal->reject();
-        }
-    });
-    close.start(50);
-    edit->trigger();
-    QVERIFY(captured);
+        });
+        watchdog.start(3000);
+        timer.start();
+        edit->trigger();
+        QVERIFY(captured);
+        Store reloaded(temp.path());
+        QVERIFY2(reloaded.load(problem), qPrintable(problem));
+        QCOMPARE(reloaded.services.first().developmentEnabled(), enable);
+        QCOMPARE(reloaded.services.first().maven.value("installLocally").toBool(), enable);
+        QCOMPARE(reloaded.services.first().start, service.start);
+    }
 }
 
 void UiTests::configurationTransfer()
@@ -859,8 +992,16 @@ void UiTests::configurationTransfer()
     }
 }
 
+void UiTests::chooseMavenThreadsForBuild_data()
+{
+    QTest::addColumn<bool>("literal");
+    QTest::newRow("parameter-wrapper") << false;
+    QTest::newRow("literal-wrapper") << true;
+}
+
 void UiTests::chooseMavenThreadsForBuild()
 {
+    QFETCH(bool, literal);
     qputenv("LOCALPULSE_NO_TRAY", "1");
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
@@ -874,60 +1015,149 @@ void UiTests::chooseMavenThreadsForBuild()
     service.layer = 1;
     service.directory = temp.path();
     service.start = {fixture, {"echo"}};
-    service.build = {fixture, {"record-build-threads", output, "Invoke-OfflineMaven.ps1"},
-                     {{"PMC_LOCAL_MAVEN", "mvn.cmd"}, {"PMC_LOCAL_MAVEN_THREADS", "2"}}};
+    const auto script = temp.filePath("build wrapper.ps1");
+    const auto maven = temp.filePath("mvn.cmd");
+    QString writeError;
+    const auto parameterWrapper = R"(
+param([string] $Maven, [string] $Marker)
+$arguments = @('-o', '-B', '-T', '2', '-Dprofile=example', $Marker, 'package')
+& $Maven @arguments
+$result = $LASTEXITCODE
+Start-Sleep -Milliseconds 400
+exit $result
+)";
+    const auto literalWrapper = QByteArray("& '") + QDir::toNativeSeparators(maven).toUtf8() +
+        "' -o -B -Dprofile=example -Dlabel=fixture package\r\n"
+        "$result = $LASTEXITCODE\r\nStart-Sleep -Milliseconds 400\r\nexit $result\r\n";
+    QVERIFY2(writeBytes(script, literal ? literalWrapper : QByteArray(parameterWrapper), writeError), qPrintable(writeError));
+    QVERIFY2(writeBytes(maven, literal
+                       ? "@echo off\r\nset MAVEN_CMD_LINE_ARGS=%*\r\n>> \"%PMC_TEST_THREADS_OUTPUT%\" echo %MAVEN_ARGS% %MAVEN_CMD_LINE_ARGS%\r\nexit /b 0\r\n"
+                       : "@echo off\r\n>> \"%PMC_TEST_THREADS_OUTPUT%\" echo %*\r\nexit /b 0\r\n",
+                       writeError), qPrintable(writeError));
+    service.build = {"powershell.exe",
+                     {"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script},
+                     {{"PMC_TEST_THREADS_OUTPUT", QDir::toNativeSeparators(output)}}};
+    if (!literal)
+        service.build.arguments += {"-Maven", maven, "-Marker", "-Dlabel=fixture"};
     Store store(temp.path());
     QString error;
     QVERIFY2(store.save({service.project}, {service}, error), qPrintable(error));
     const auto path = store.projectConfigPath(service.project);
     QByteArray original;
     QVERIFY(readBytes(path, original, error));
-    MainWindow window(temp.path());
-    window.show();
-    auto *overview = find<QTableWidget>(&window, "overviewTable");
-    auto *projectBuild = find<QPushButton>(&window, "buildProject");
+    auto window = std::make_unique<MainWindow>(temp.path());
+    window->resize(1362, 882);
+    window->show();
+    auto *overview = find<QTableWidget>(window.get(), "overviewTable");
+    auto *projectBuild = find<QPushButton>(window.get(), "buildProject");
     QVERIFY(overview && projectBuild && overview->cellWidget(0, 7));
     const auto buttons = overview->cellWidget(0, 7)->findChildren<QPushButton *>();
     const auto build = std::find_if(buttons.cbegin(), buttons.cend(), [](const QPushButton *button) {
         return button->property("action").isValid() && button->property("action").toInt() == int(Action::Build);
     });
     QVERIFY(build != buttons.cend());
-    const auto choose = [&](QPushButton *button, const QString &value) {
-        bool opened = false;
-        QTimer::singleShot(0, &window, [&] {
+    const auto screenshotDirectory = qEnvironmentVariable("PMC_TEST_SCREENSHOT_DIR");
+    const auto verifyMore = [&] {
+        auto *controls = overview->cellWidget(0, 7);
+        auto *more = controls->findChild<QPushButton *>("serviceMore");
+        QVERIFY(more);
+        QCOMPARE(more->text(), QStringLiteral("更多"));
+        QVERIFY(more->width() >= more->minimumWidth());
+        QVERIFY2(more->x() >= 0 && more->geometry().right() < controls->width(),
+                 qPrintable(QStringLiteral("cell width %1, button x %2, width %3").arg(controls->width()).arg(more->x()).arg(more->width())));
+    };
+    QCoreApplication::processEvents();
+    verifyMore();
+    if (!screenshotDirectory.isEmpty())
+        QVERIFY(window->grab().save(QDir(screenshotDirectory).filePath("overview-selected.png")));
+    const auto choose = [&](QPushButton *button, const QString &expected, const QString &value) {
+        QString initial;
+        bool captured = true;
+        QTimer::singleShot(0, window.get(), [&] {
             if (auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
-                opened = true;
+                initial = dialog->textValue();
+                if (expected == "4" && value == "4")
+                    captured = screenshot(*dialog, "maven-threads");
                 if (value.isEmpty()) {
+                    dialog->setTextValue("7");
                     dialog->reject();
                 } else {
-                    if (value != "default")
-                        dialog->setTextValue(value);
+                    dialog->setTextValue(value);
                     dialog->accept();
                 }
             }
         });
         button->click();
         QCoreApplication::processEvents();
-        return opened;
+        return captured && initial == expected;
     };
-    QVERIFY(choose(*build, {}));
+    QVERIFY(choose(*build, "4", {}));
     QVERIFY(!QFileInfo::exists(output));
-    QVERIFY(choose(*build, "8"));
+    QVERIFY(choose(*build, "4", "4"));
+    verifyMore();
+    if (!screenshotDirectory.isEmpty())
+        QVERIFY(window->grab().save(QDir(screenshotDirectory).filePath("overview-building.png")));
     const auto recorded = [&] {
         QByteArray data;
         readBytes(output, data, error);
         return data;
     };
-    QTRY_COMPARE(recorded(), QByteArray("8\n"));
+    const auto matchesBuilds = [&](std::initializer_list<int> counts, int firstInstall = -1) {
+        auto data = recorded();
+        data.replace("\r", "");
+        data.replace("\"", "");
+        QByteArray expected;
+        int index = 0;
+        for (const auto count : counts) {
+            expected += "-T " + QByteArray::number(count) + " -o -B -Dprofile=example -Dlabel=fixture ";
+            expected += firstInstall >= 0 && index++ >= firstInstall ? "install\n" : "package\n";
+        }
+        auto actual = data.split('\n');
+        for (auto &line : actual)
+            line = line.trimmed();
+        return actual.join('\n') == expected;
+    };
+    QTRY_VERIFY(QFileInfo::exists(output));
+    QTRY_VERIFY(matchesBuilds({4}));
     QTRY_VERIFY(projectBuild->isEnabled());
-    QVERIFY(choose(projectBuild, "1"));
-    QTRY_COMPARE(recorded(), QByteArray("8\n1\n"));
+    QVERIFY(choose(projectBuild, "4", "1"));
+    QTRY_VERIFY(matchesBuilds({4, 1}));
     QTRY_VERIFY((*build)->isEnabled());
-    QVERIFY(choose(*build, "default"));
-    QTRY_COMPARE(recorded(), QByteArray("8\n1\n2\n"));
+    QVERIFY(choose(*build, "4", "8"));
+    QTRY_VERIFY(matchesBuilds({4, 1, 8}));
+    QTRY_VERIFY((*build)->isEnabled());
+    window.reset();
+    window = std::make_unique<MainWindow>(temp.path());
+    window->show();
+    overview = find<QTableWidget>(window.get(), "overviewTable");
+    projectBuild = find<QPushButton>(window.get(), "buildProject");
+    QVERIFY(overview && projectBuild);
+    auto *reopenedBuild = overview->cellWidget(0, 7)->findChild<QPushButton *>();
+    for (auto *control : overview->cellWidget(0, 7)->findChildren<QPushButton *>()) {
+        if (control->property("action").isValid() && control->property("action").toInt() == int(Action::Build))
+            reopenedBuild = control;
+    }
+    QVERIFY(choose(projectBuild, "1", {}));
+    QVERIFY(choose(reopenedBuild, "8", {}));
+    QVERIFY(choose(reopenedBuild, "8", "8"));
+    QTRY_VERIFY(matchesBuilds({4, 1, 8, 8}));
+    QTRY_VERIFY(reopenedBuild->isEnabled());
     QByteArray persisted;
     QVERIFY(readBytes(path, persisted, error));
     QCOMPARE(persisted, original);
+    window.reset();
+    service.maven.insert("installLocally", true);
+    QVERIFY2(store.save({service.project}, {service}, error), qPrintable(error));
+    window = std::make_unique<MainWindow>(temp.path());
+    window->show();
+    projectBuild = find<QPushButton>(window.get(), "buildProject");
+    QVERIFY(projectBuild);
+    QVERIFY(choose(projectBuild, "1", "3"));
+    QTRY_VERIFY(matchesBuilds({4, 1, 8, 8, 3}, 4));
+    QTRY_VERIFY(projectBuild->isEnabled());
+    QByteArray wrapperAfterBuild;
+    QVERIFY(readBytes(script, wrapperAfterBuild, error));
+    QCOMPARE(wrapperAfterBuild, literal ? literalWrapper : QByteArray(parameterWrapper));
 }
 
 void UiTests::projectBuildControls()
@@ -1535,9 +1765,6 @@ void UiTests::localDockerMonitoring()
     Store store(temp.path());
     QVERIFY2(store.save({sharedServicesProject, secondary}, {nativeA, nativeB, externalProxy, direct, directAlias, compose}, error),
              qPrintable(error));
-    const auto version = QCoreApplication::applicationVersion();
-    QCoreApplication::setApplicationVersion("0.3.5");
-    const auto resetVersion = qScopeGuard([&] { QCoreApplication::setApplicationVersion(version); });
     MainWindow window(temp.path(), true);
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));

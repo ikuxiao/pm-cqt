@@ -101,6 +101,7 @@ private slots:
     void interruptedCatalogTransfer();
     void mavenBuildsAndLocks();
     void realMavenAndJar();
+    void mavenDevelopmentLifecycle();
     void realMavenBenchmark();
     void exportSyntheticCatalog();
     void environmentDrift();
@@ -111,7 +112,57 @@ private slots:
     void commandEditingAndRestart();
     void commandCancellation();
     void logPrivacy();
+    void encodedLogs();
 };
+
+void CoreTests::encodedLogs()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto service = example(directory.path());
+    service.port = 0;
+    service.build = {fixture(), {"encoded-logs"}};
+    Runtime runtime;
+    runtime.setHistoryPath(directory.filePath("service-history.json"));
+    runtime.setServices({service});
+    QSignalSpy done(&runtime, &Runtime::operationFinished);
+    runtime.request(service, Action::Build);
+    QTRY_COMPARE(done.size(), 1);
+    QVERIFY(done.constFirst().at(1).toBool());
+    const auto word = QStringLiteral("中文");
+    const auto logs = runtime.logs();
+    for (const auto *stream : {"stdout", "stderr"}) {
+        QVERIFY(std::any_of(logs.cbegin(), logs.cend(), [&](const auto &entry) {
+            return entry.stream == stream && entry.text == word;
+        }));
+    }
+    const auto liveHistory = searchLogHistory(directory.path(), {service}, {word, {}, {}});
+    QCOMPARE(liveHistory.total, 2);
+    service.logFile = directory.filePath("legacy.log");
+    QString problem;
+    QVERIFY2(writeBytes(service.logFile, QByteArray::fromHex("d6d0cec40a"), problem), qPrintable(problem));
+    const auto history = searchLogHistory(directory.path(), {service}, {word, {}, {}});
+    QCOMPARE(history.total, 3);
+    const auto file = std::find_if(history.files.cbegin(), history.files.cend(), [&](const auto &log) {
+        return log.path == service.logFile;
+    });
+    QVERIFY(file != history.files.cend());
+    const auto preview = prepareLogFile(*file, directory.path());
+    QByteArray output;
+    QVERIFY2(readBytes(preview, output, problem), qPrintable(problem));
+    QCOMPARE(output, word.toUtf8() + '\n');
+
+    const auto wrapper = directory.filePath("relay.ps1");
+    auto native = QDir::toNativeSeparators(fixture());
+    native.replace(u'\'', "''");
+    QVERIFY(writeBytes(wrapper, QString("& '%1' encoded-logs\nexit $LASTEXITCODE\n").arg(native).toUtf8(), problem));
+    QProcess relay;
+    relay.start("powershell.exe", {"-NoProfile", "-NonInteractive", "-File", wrapper});
+    QVERIFY(relay.waitForFinished(5000));
+    QCOMPARE(relay.exitCode(), 0);
+    QVERIFY(relay.readAllStandardOutput().contains(word.toUtf8()));
+    QVERIFY(relay.readAllStandardError().contains(QByteArray::fromHex("d6d0cec4")));
+}
 
 void CoreTests::logPrivacy()
 {
@@ -408,6 +459,15 @@ void CoreTests::mavenBuildsAndLocks()
     QVERIFY(invocation.command.arguments.contains("-pl"));
     QVERIFY(invocation.command.arguments.contains("-am"));
     QCOMPARE(invocation.command.arguments.last(), QString("1"));
+    QVERIFY2(prepareMavenInvocation(s, MavenBuild::Default, invocation, error), qPrintable(error));
+    QCOMPARE(invocation.command.arguments.last(), QString("4"));
+    QVERIFY(invocation.command.arguments.contains("package"));
+    auto installing = s;
+    installing.maven.insert("installLocally", true);
+    QVERIFY2(prepareMavenInvocation(installing, MavenBuild::Default, invocation, error), qPrintable(error));
+    QVERIFY(invocation.command.arguments.contains("install"));
+    QVERIFY(!invocation.command.arguments.contains("package"));
+    QVERIFY(invocation.command.arguments.contains("-DskipTests=false"));
     QVERIFY2(prepareMavenInvocation(s, MavenBuild::Full, invocation, error), qPrintable(error));
     QVERIFY(invocation.command.arguments.contains("clean"));
     {
@@ -595,6 +655,103 @@ void CoreTests::realMavenAndJar()
     QVERIFY(finished.at(6).at(1).toBool());
     QVERIFY(runtime.status(s).active);
     qInfo() << "A real Java process exited before readiness and the previous JAR recovered";
+}
+
+void CoreTests::mavenDevelopmentLifecycle()
+{
+    const auto repository = qEnvironmentVariable("PMC_TEST_DEVELOPMENT_REPOSITORY");
+    if (repository.isEmpty())
+        QSKIP("Supply the local offline Maven fixtures to run the development lifecycle.");
+    const auto maven = qEnvironmentVariable("PMC_TEST_REAL_MVN");
+    const auto java = qEnvironmentVariable("PMC_TEST_REAL_JAVA");
+    QVERIFY(QFileInfo(maven).isFile() && QFileInfo(java).isFile() && QFileInfo(repository).isDir());
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto locks = qgetenv("PM_MAVEN_LOCK_DIRECTORY");
+    qputenv("PM_MAVEN_LOCK_DIRECTORY", temp.filePath("locks").toUtf8());
+    const auto restoreLocks = qScopeGuard([&] {
+        if (locks.isNull())
+            qunsetenv("PM_MAVEN_LOCK_DIRECTORY");
+        else
+            qputenv("PM_MAVEN_LOCK_DIRECTORY", locks);
+    });
+    auto service = example(temp.path());
+    service.type = "Java";
+    service.port = freePort();
+    QVERIFY(service.port);
+    service.start = {java, {"-version"}};
+    const auto recipePath = temp.filePath("recipe.json");
+    const QJsonObject recipe = {{"version", 1}, {"maven", maven}, {"repository", repository},
+        {"module", "."}, {"profiles", ""}, {"properties", QJsonArray{}}, {"mainClass", "example.App"},
+        {"jvmArguments", QJsonArray{}}, {"arguments", QJsonArray{QString::number(service.port)}}};
+    service.maven = {{"root", temp.path()}, {"developmentEnabled", true}, {"developmentRecipe", recipePath}};
+    const auto sources = temp.filePath("src/main/java/example");
+    QVERIFY(QDir().mkpath(sources));
+    QString error;
+    QVERIFY(writeBytes(recipePath, QJsonDocument(recipe).toJson(), error));
+    QVERIFY(writeBytes(temp.filePath("pom.xml"), R"(
+<project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>pmc-lifecycle</artifactId><version>1</version>
+<properties><maven.compiler.release>17</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+<build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.1</version></plugin></plugins></build>
+</project>)", error));
+    const auto sourcePath = QDir(sources).filePath("App.java");
+    const QByteArray good = R"(
+package example;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+public final class App {
+    public static void main(String[] args) throws Exception {
+        try (var listener = new ServerSocket(Integer.parseInt(args[0]), 16, InetAddress.getByName("127.0.0.1"))) {
+            while (true) {
+                try (var client = listener.accept()) { client.getOutputStream().write(79); }
+            }
+        }
+    }
+})";
+    QVERIFY(writeBytes(sourcePath, good, error));
+    Runtime runtime;
+    runtime.setHistoryPath(temp.filePath("history.json"));
+    runtime.setServices({service});
+    QTimer timer;
+    timer.setInterval(50);
+    connect(&timer, &QTimer::timeout, &runtime, &Runtime::sample);
+    timer.start();
+    const auto stop = qScopeGuard([&] {
+        runtime.request(service, Action::Stop);
+        QTest::qWaitFor([&] { return !runtime.status(service).active; }, 7000);
+    });
+    QSignalSpy finished(&runtime, &Runtime::operationFinished);
+    QElapsedTimer elapsed;
+    elapsed.start();
+    runtime.request(service, Action::Build);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 90000);
+    QVERIFY2(finished.last().at(1).toBool(), qPrintable(runtime.status(service).buildError));
+    qInfo() << "Cold build ms" << elapsed.restart();
+    QVERIFY(!runtime.status(service).active);
+    runtime.request(service, Action::Start);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 30000);
+    QVERIFY2(finished.last().at(1).toBool(), qPrintable(runtime.status(service).error));
+    qInfo() << "Warm start to listener ms" << elapsed.restart();
+    const auto previous = runtime.status(service).pid;
+    QVERIFY(previous);
+    runtime.request(service, Action::Restart);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 3, 30000);
+    QVERIFY2(finished.last().at(1).toBool(), qPrintable(runtime.status(service).error));
+    qInfo() << "Warm restart to listener ms" << elapsed.restart();
+    const auto beforeFailure = runtime.status(service).pid;
+    QVERIFY(beforeFailure && beforeFailure != previous);
+    QVERIFY(writeBytes(sourcePath, "broken source", error));
+    runtime.request(service, Action::Restart);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 4, 45000);
+    QVERIFY(!finished.last().at(1).toBool());
+    QCOMPARE(runtime.status(service).pid, beforeFailure);
+    QVERIFY(writeBytes(sourcePath, "package example; public class App { public static void main(String[] args) { System.exit(42); } }", error));
+    runtime.request(service, Action::Restart);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 6, 45000);
+    QVERIFY(!finished.at(4).at(1).toBool());
+    QVERIFY(finished.at(5).at(1).toBool());
+    QVERIFY(runtime.status(service).active);
+    qInfo() << "Compile failure preserved the live process; failed readiness relaunched the last working classes";
 }
 
 void CoreTests::realMavenBenchmark()

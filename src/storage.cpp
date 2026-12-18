@@ -551,8 +551,8 @@ bool mavenShape(const QJsonValue &value)
     const auto options = value.toObject();
     if (!value.isObject())
         return false;
-    static const QStringList flags{"enabled", "parallelEnabled", "cleanByDefault", "fastStartup", "recordDuration"};
-    static const QStringList paths{"root", "executable", "fallback", "repository", "settings", "jar"};
+    static const QStringList flags{"enabled", "parallelEnabled", "cleanByDefault", "fastStartup", "recordDuration", "developmentEnabled", "installLocally"};
+    static const QStringList paths{"root", "executable", "fallback", "repository", "settings", "jar", "developmentRecipe"};
     for (auto it = options.begin(); it != options.end(); ++it) {
         const auto field = it.key();
         if (flags.contains(field) && it.value().isBool())
@@ -707,7 +707,7 @@ static QString validateService(const Service &s, bool portable)
     if (!jar.isEmpty() && (!jar.endsWith(".jar", Qt::CaseInsensitive) ||
         (!relativeJar.match(jar).hasMatch() && !validPath(jar))))
         return QStringLiteral("请指定确切的 JAR 文件，可使用本机绝对路径或工作目录内的相对路径。");
-    for (const auto *field : {"root", "repository", "settings", "executable"}) {
+    for (const auto *field : {"root", "repository", "settings", "executable", "developmentRecipe"}) {
         const auto path = s.maven.value(field).toString();
         if (path.isEmpty())
             continue;
@@ -717,6 +717,10 @@ static QString validateService(const Service &s, bool portable)
         if (!validPath(path))
             return QStringLiteral("Maven 配置路径必须是本机盘符的绝对路径。");
     }
+    if (s.developmentEnabled() && (s.maven.value("developmentRecipe").toString().isEmpty() ||
+        s.restart.present() || !s.port ||
+        !QStringList{"java", "javaw"}.contains(QFileInfo(s.start.program).completeBaseName().toLower())))
+        return QStringLiteral("增量编译需要开发运行配置、本机 Java 命令和就绪端口，并使用默认重启。");
     return {};
 }
 

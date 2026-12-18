@@ -2,6 +2,7 @@
 #include "maven_lock.h"
 #include "runtime.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -260,9 +261,12 @@ bool prepareMavenInvocation(const Service &s, MavenBuild mode, MavenInvocation &
             args.removeAt(*goal);
     const auto full = mode == MavenBuild::Full ||
         (mode == MavenBuild::Default && s.maven.value("cleanByDefault").toBool(originalClean));
+    const auto target = mode == MavenBuild::Default && s.maven.value("installLocally").toBool()
+        ? QStringLiteral("install") : QStringLiteral("package");
     for (const auto index : mavenGoalPositions(args)) {
         if (args.at(index) != "package")
             continue;
+        args[index] = target;
         if (full)
             args.insert(index, "clean");
         plannedPackage = true;
@@ -271,7 +275,7 @@ bool prepareMavenInvocation(const Service &s, MavenBuild mode, MavenInvocation &
     if (!plannedPackage) {
         if (full)
             args << "clean";
-        args << "package";
+        args << target;
     }
     const auto repo = s.maven.value("repository").toString();
     if (!repo.isEmpty() && std::none_of(args.cbegin(), args.cend(), [](const QString &arg) {
@@ -283,7 +287,7 @@ bool prepareMavenInvocation(const Service &s, MavenBuild mode, MavenInvocation &
             return arg == "-s" || arg.startsWith("--settings") || (arg.startsWith("-s") && arg.size() > 2);
         }))
         args << "-s" << settings;
-    const auto parallel = s.maven.value("parallelEnabled").toBool();
+    const auto parallel = s.maven.value("parallelEnabled").toBool(mode == MavenBuild::Default);
     const auto threads = s.maven.value("threads").toInt();
     if (!parallel || threads > 0) {
         for (qsizetype i = args.size(); i-- > 0;) {
@@ -300,7 +304,7 @@ bool prepareMavenInvocation(const Service &s, MavenBuild mode, MavenInvocation &
     } else if (std::none_of(args.cbegin(), args.cend(), [](const QString &arg) {
         return arg.startsWith("-T") || arg.startsWith("--threads");
     })) {
-        args << "-T" << "2";
+        args << "-T" << (mode == MavenBuild::Default ? "4" : "2");
     }
     invocation.native = true;
     if (isMavenDaemon(tool))
@@ -417,6 +421,11 @@ bool jarLaunchCommand(const Service &s, const QString &stagedJar, Command &comma
 {
     command = s.start;
     const auto name = QFileInfo(command.program).completeBaseName().toLower();
+    if (stagedJar.endsWith(".args") && (name == "java" || name == "javaw") &&
+        localPathWithoutLinks(stagedJar) && QFileInfo(stagedJar).isFile()) {
+        command.arguments = QStringList{u'@' + stagedJar};
+        return true;
+    }
     const auto jarIndex = command.arguments.indexOf("-jar");
     if ((name != "java" && name != "javaw") || jarIndex < 0 || jarIndex + 1 >= command.arguments.size()) {
         error = QStringLiteral("JAR 操作需要将启动命令配置为本机 java.exe 或 javaw.exe，并提供 -jar 参数。");
@@ -436,6 +445,34 @@ bool jarLaunchCommand(const Service &s, const QString &stagedJar, Command &comma
         }
         if (!configured)
             command.arguments.insert(jarIndex, "-XX:TieredStopAtLevel=1");
+    }
+    return true;
+}
+
+bool prepareMavenDevelopment(const Service &s, const QString &result, MavenInvocation &invocation, QString &error)
+{
+    const auto recipe = s.maven.value("developmentRecipe").toString();
+    const auto helper = QDir(QCoreApplication::applicationDirPath()).filePath("Invoke-MavenDevelopment.ps1");
+    const auto java = QFileInfo(s.start.program).completeBaseName().toLower();
+    if (!s.port || s.restart.present() || (java != "java" && java != "javaw") ||
+        !localPathWithoutLinks(recipe) || !QFileInfo(recipe).isFile() || !QFileInfo(helper).isFile()) {
+        error = QStringLiteral("增量编译需要本机开发运行配置、Java 启动命令和就绪端口。可关闭增量编译继续使用原命令。");
+        return false;
+    }
+    invocation.root = mavenReactor(s, error);
+    if (invocation.root.isEmpty())
+        return false;
+    invocation.command.program = QDir(qEnvironmentVariable("SystemRoot")).filePath("System32/WindowsPowerShell/v1.0/powershell.exe");
+    invocation.command.arguments = QStringList{"-NoProfile", "-NonInteractive", "-File", helper,
+        "-Recipe", recipe, "-Source", invocation.root, "-Result", result,
+        "-Java", resolveProgram(s.start.program)};
+    const auto configuredThreads = s.maven.value("threads").toInt();
+    const auto threads = s.maven.value("parallelEnabled").toBool(true) ? (configuredThreads > 0 ? configuredThreads : 4) : 1;
+    if (threads <= 8)
+        invocation.command.arguments += QStringList{"-Threads", QString::number(threads)};
+    else {
+        error = QStringLiteral("开发构建线程数须在 1 到 8 之间。");
+        return false;
     }
     return true;
 }

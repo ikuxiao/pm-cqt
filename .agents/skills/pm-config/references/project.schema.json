@@ -36,6 +36,9 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
+        "developmentEnabled": { "type": "boolean" },
+        "installLocally": { "type": "boolean" },
+        "developmentRecipe": { "$ref": "#/$defs/optionalPath" },
         "root": { "$ref": "#/$defs/optionalPath" },
         "executable": { "$ref": "#/$defs/mavenTool" },
         "fallback": { "enum": ["", "mvn"] },

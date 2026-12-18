@@ -1,12 +1,12 @@
 # pm-cqt · pmc
 
-## 快捷下载 · Windows x64 · v0.3.7
+## 快捷下载 · Windows x64 · v0.3.8
 
-**[下载安装包 EXE](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.7/pmc-Setup-0.3.7-x64.exe)**　|　**[下载完整压缩包 ZIP](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.7/pmc-Windows-x64-0.3.7.zip)**　|　**[下载免安装便携版 ZIP](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.7/pmc-portable-0.3.7-x64.zip)**
+**[下载安装包 EXE](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.8/pmc-Setup-0.3.8-x64.exe)**　|　**[下载完整压缩包 ZIP](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.8/pmc-Windows-x64-0.3.8.zip)**　|　**[下载免安装便携版 ZIP](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.8/pmc-portable-0.3.8-x64.zip)**
 
 首次使用推荐下载**完整压缩包**，解压后运行安装程序。包内附中文使用说明和配置示例。
 
-[最新正式版](https://github.com/ikuxiao/pm-cqt/releases/latest) · [中文使用说明](installer/guide/USER-GUIDE.md) · [AI 配置指南](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.7/AI-CONFIG.md) · [SHA-256 校验清单](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.7/SHA256SUMS.txt)
+[最新正式版](https://github.com/ikuxiao/pm-cqt/releases/latest) · **[中文图文手册](installer/guide/USER-GUIDE.md)** · [AI 配置指南](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.8/AI-CONFIG.md) · [SHA-256 校验清单](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.8/SHA256SUMS.txt)
 
 ## 快速使用：安装后让 AI 配置项目
 
@@ -20,11 +20,21 @@
 
 4. **导入并启动。** 打开 pmc，选择「导入 / 备份 / 恢复 → 导入配置」，选中生成的 JSON。核对目录、端口和命令后确认导入。需要编译的服务先点「构建」，再点「启动」，到「实时日志中心」查看运行结果。
 
+![pmc 0.3.8 合成项目的服务总览，右侧为单服务操作，顶部为项目操作](installer/guide/images/services.png)
+
+在[中文图文手册](installer/guide/USER-GUIDE.md)查看导入预览、构建线程、增量编译开关、日志搜索与检查更新的界面。
+
 pmc 是面向本机开发环境的 Windows x64 桌面应用。界面基于 C++20 和 Qt 6 Widgets，提供分层服务树、实时日志和操作历史。
 
 使用前请阅读[安全与日志说明](SECURITY.md)。本仓库使用通用 MySQL 客户端参数 `--MYSQL_HOST` 和 `--MYSQL_PORT`。远程管理允许回环、RFC 1918 私网地址和 IPv6 本地唯一区域地址。命令校验拒绝共享地址空间 `100.64.0.0/10` 的 IPv4 字面量。
 
 项目采用 [MIT 许可](LICENSE)。安装包包含第三方组件的许可和软件包版本。
+
+## Maven 构建与更新
+
+普通「构建」及「构建项目」会在支持的 Maven 服务上显示线程选择。首次未配置时为 4，可选 1–8，按服务或项目分别记住最后确认的选项。兼容的 PowerShell 离线 Maven 包装脚本可沿用原有配置。
+
+「更多 → 编辑服务 → Maven 选项」提供独立的增量编译和「安装到本地 Maven 仓库」开关，旧配置均默认关闭。开发运行配置、常规打包回退和「检查更新」的使用步骤见 [中文使用说明](installer/guide/USER-GUIDE.md)。
 
 ## 构建与部署
 
