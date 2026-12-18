@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pmc project configuration",
+  "type": "object",
+  "required": ["version", "project", "services"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "project": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "mysqlMode": { "enum": ["local", "docker"] },
+    "services": { "type": "array", "items": { "$ref": "#/$defs/service" } },
+    "nginx": {
+      "description": "Valid only in config/shared/config.json.",
+      "type": "object",
+      "required": ["executable", "config"],
+      "additionalProperties": false,
+      "properties": {
+        "executable": { "$ref": "#/$defs/localPath" },
+        "config": { "$ref": "#/$defs/localPath" }
+      }
+    }
+  },
+  "allOf": [
+    { "if": { "required": ["nginx"] }, "then": { "properties": { "project": { "const": "公共服务" } } } }
+  ],
+  "$defs": {
+    "localPath": { "type": "string", "pattern": "^[A-Za-z]:[/\\\\]" },
+    "optionalPath": { "anyOf": [{ "const": "" }, { "$ref": "#/$defs/localPath" }] },
+    "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "mavenTool": {
+      "anyOf": [{ "enum": ["", "auto", "mvn", "mvnd", "wrapper"] }, { "$ref": "#/$defs/localPath" }]
+    },
+    "maven": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "root": { "$ref": "#/$defs/optionalPath" },
+        "executable": { "$ref": "#/$defs/mavenTool" },
+        "fallback": { "enum": ["", "mvn"] },
+        "threads": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "parallelEnabled": { "type": "boolean" },
+        "cleanByDefault": { "type": "boolean" },
+        "repository": { "$ref": "#/$defs/optionalPath" },
+        "settings": { "$ref": "#/$defs/optionalPath" },
+        "jar": {
+          "anyOf": [
+            { "const": "" },
+            { "type": "string", "pattern": "^(?:[A-Za-z]:[/\\\\]|(?!.*(?:^|/)\\.{1,2}(?:/|$))[^/\\\\:])[^\\r\\n]*\\.[jJ][aA][rR]$" }
+          ]
+        },
+        "fastStartup": { "type": "boolean" },
+        "recordDuration": { "type": "boolean" }
+      }
+    },
+    "command": {
+      "type": "object",
+      "required": ["program"],
+      "additionalProperties": false,
+      "properties": {
+        "program": { "type": "string" },
+        "arguments": { "type": "array", "items": { "type": "string" } },
+        "environment": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "service": {
+      "type": "object",
+      "required": ["id", "name", "type", "layer", "port"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "project": { "type": "string", "description": "Optional compatibility field. When provided it must match the enclosing project." },
+        "name": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "type": { "enum": ["Java", "Node", "Python", "Docker", "Native"] },
+        "layer": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "port": { "$ref": "#/$defs/port" },
+        "requiresPort": { "$ref": "#/$defs/port" },
+        "readinessPath": {
+          "type": "string", "maxLength": 256,
+          "pattern": "^(?:/|/[A-Za-z0-9_~.-]+(?:/[A-Za-z0-9_~.-]+)*/?)$",
+          "description": "Optional path on the service's own IPv4 loopback HTTP endpoint. Start and restart require HTTP 200."
+        },
+        "observe": { "type": "boolean" },
+        "directory": { "$ref": "#/$defs/optionalPath" },
+        "start": { "$ref": "#/$defs/command" },
+        "stop": { "$ref": "#/$defs/command" },
+        "build": { "$ref": "#/$defs/command" },
+        "restart": {
+          "$ref": "#/$defs/command",
+          "description": "Optional local restart hook. Omit to stop and start through the manager.",
+          "properties": { "program": { "pattern": "\\S" } }
+        },
+        "maven": { "$ref": "#/$defs/maven" },
+        "configFile": { "$ref": "#/$defs/optionalPath" },
+        "logFile": { "$ref": "#/$defs/optionalPath" },
+        "repository": { "$ref": "#/$defs/optionalPath" },
+        "mysqlRole": { "enum": ["", "local", "docker", "client"] },
+        "windowsService": { "type": "string", "pattern": "^(?:|[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})$" }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["readinessPath"] },
+          "then": {
+            "not": { "required": ["restart"] },
+            "properties": {
+              "port": { "minimum": 1 }, "observe": { "const": false },
+              "type": { "not": { "const": "Docker" } }, "windowsService": { "const": "" }
+            }
+          }
+        },
+        {
+          "if": { "required": ["restart"] },
+          "then": {
+            "properties": { "observe": { "const": false }, "type": { "not": { "const": "Docker" } }, "windowsService": { "const": "" } }
+          }
+        },
+        {
+          "if": { "properties": { "observe": { "const": true } }, "required": ["observe"] },
+          "then": { "properties": { "port": { "minimum": 1 } } },
+          "else": {
+            "if": { "properties": { "windowsService": { "minLength": 1 } }, "required": ["windowsService"] },
+            "then": { "properties": { "type": { "const": "Native" }, "layer": { "const": 0 }, "port": { "minimum": 1 } } },
+            "else": {
+              "required": ["directory", "start"],
+              "properties": { "directory": { "$ref": "#/$defs/localPath" }, "start": { "properties": { "program": { "minLength": 1 } } } },
+              "if": { "properties": { "type": { "const": "Docker" } } },
+              "then": { "required": ["stop"], "properties": { "stop": { "properties": { "program": { "minLength": 1 } } } } }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

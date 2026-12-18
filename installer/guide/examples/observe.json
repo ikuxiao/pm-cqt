@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "project": "Example Local Monitor",
+  "services": [
+    {
+      "id": "example-local-monitor",
+      "name": "Example listener",
+      "type": "Native",
+      "layer": 1,
+      "port": 38123,
+      "observe": true
+    }
+  ]
+}

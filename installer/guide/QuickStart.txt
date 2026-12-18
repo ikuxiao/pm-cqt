@@ -1,0 +1,15 @@
+pmc Windows x64 · 安装与配置
+
+1. 升级前从托盘退出 pmc，再运行 pmc-Setup-<版本>-x64.exe。安装完成后从开始菜单打开 pmc，在主窗口标题核对版本。
+2. 在应用上方点击「配置目录」。默认目录是 %LOCALAPPDATA%\LocalPulse\config。
+3. 为每个项目创建 projects\<英文标识>\config.json。共享服务写入 shared\config.json。
+4. 安装目录中的 CONFIGURATION.md 有完整步骤和字段说明。把 AGENTS.md、CONFIGURATION.md、project-config.schema.json 和 examples 交给 AI，再告诉它你的本机项目目录。
+5. 保存后用 pmc.exe --check-config 校验，再从托盘「重启管理端」加载。应用会显示服务，运行由用户选择。
+
+可从服务行「更多 → 编辑命令」填写工作目录、构建、启动、停止和重启。保存命令会自动备份配置，下次操作时生效。
+从左侧「本机 Docker」查看本机容器状态、端口、CPU 和内存。监控只读，支持手动刷新和取消。
+
+安装目录默认是 %LOCALAPPDATA%\Programs\pmc，可在安装时更改。
+示例文件留在安装目录；复制到配置目录后，先改成本机实测的路径和端口。
+
+远程配对与监听请打开同目录的 REMOTE.md。监听默认关闭，在「远程服务管理」中显式开启。

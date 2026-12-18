@@ -1,0 +1,26 @@
+#include "pmc_build_version.h"
+
+1 ICON "LocalPulse.ico"
+
+1 VERSIONINFO
+ FILEVERSION PMC_VERSION_NUM
+ PRODUCTVERSION PMC_VERSION_NUM
+ FILEOS 0x40004
+ FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "pmc"
+            VALUE "FileVersion", LOCALPULSE_VERSION
+            VALUE "OriginalFilename", "pmc.exe"
+            VALUE "ProductName", "pmc"
+            VALUE "ProductVersion", LOCALPULSE_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

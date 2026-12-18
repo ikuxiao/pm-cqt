@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "project": "Example Web",
+  "services": [
+    {
+      "id": "example-web-api",
+      "name": "Example Java API",
+      "type": "Java",
+      "layer": 1,
+      "port": 18080,
+      "requiresPort": 6379,
+      "directory": "C:/Dev/example-web/api",
+      "repository": "C:/Dev/example-web",
+      "configFile": "C:/Dev/example-web/api/config/application-local.yml",
+      "start": { "program": "java.exe", "arguments": ["-jar", "target/example-api.jar", "--server.address=127.0.0.1", "--server.port=18080"] }
+    },
+    {
+      "id": "example-web-ui",
+      "name": "Example Vite UI",
+      "type": "Node",
+      "layer": 2,
+      "port": 15173,
+      "requiresPort": 18080,
+      "directory": "C:/Dev/example-web/ui",
+      "repository": "C:/Dev/example-web",
+      "start": { "program": "node.exe", "arguments": ["node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--strictPort", "--port", "15173"] }
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "project": "公共服务",
+  "services": [
+    {
+      "id": "demo-shared-observer",
+      "name": "Synthetic Demo Dependency",
+      "type": "Native",
+      "layer": 0,
+      "port": 38190,
+      "observe": true,
+      "start": { "program": "", "arguments": [], "environment": {} },
+      "build": { "program": "", "arguments": [], "environment": {} },
+      "stop": { "program": "", "arguments": [], "environment": {} }
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "project": "Example",
+  "services": [
+    {
+      "id": "example-local-service",
+      "name": "Example Local Service",
+      "type": "Node",
+      "layer": 1,
+      "port": 0,
+      "directory": "C:/Dev/example",
+      "repository": "C:/Dev/example",
+      "start": { "program": "node.exe", "arguments": ["server.js"] }
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "project": "Demo Services",
+  "services": [
+    {
+      "id": "demo-api-observer",
+      "name": "Synthetic Demo API",
+      "type": "Native",
+      "layer": 1,
+      "port": 38191,
+      "requiresPort": 38190,
+      "observe": true
+    }
+  ]
+}

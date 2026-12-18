@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "project": "合成命令样例",
+  "services": [
+    {
+      "id": "commands-example",
+      "name": "合成本机服务",
+      "type": "Native",
+      "layer": 1,
+      "port": 39084,
+      "directory": "C:/example/合成 工作区",
+      "build": {
+        "program": "C:/example/tools/dev-tool.exe",
+        "arguments": ["build", "--label", "中文 空格 \"引号\""]
+      },
+      "start": {
+        "program": "C:/example/tools/dev-tool.exe",
+        "arguments": ["serve", "--listen", "127.0.0.1:39084"],
+        "environment": { "DEMO_PROFILE": "local" }
+      },
+      "stop": {
+        "program": "C:/example/tools/dev-tool.exe",
+        "arguments": ["stop", "--listen", "127.0.0.1:39084"]
+      },
+      "restart": {
+        "program": "C:/example/tools/dev-tool.exe",
+        "arguments": ["restart", "--listen", "127.0.0.1:39084"],
+        "environment": { "DEMO_PROFILE": "local" }
+      }
+    }
+  ]
+}

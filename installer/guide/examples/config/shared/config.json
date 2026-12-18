@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "project": "公共服务",
+  "services": [
+    {
+      "id": "shared-redis-monitor",
+      "name": "Redis (local listener)",
+      "type": "Native",
+      "layer": 0,
+      "port": 6379,
+      "observe": true
+    }
+  ]
+}

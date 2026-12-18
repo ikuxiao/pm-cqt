@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pmc and pmg configuration backup v1",
+  "type": "object",
+  "required": ["format", "version", "projects", "shared"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "pm-config-backup" },
+    "version": { "const": 1 },
+    "projects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["slug", "config"],
+        "additionalProperties": false,
+        "properties": {
+          "slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "not": { "pattern": "^(con|prn|aux|nul|com[0-9]|lpt[0-9])$" }
+          },
+          "config": {
+            "$ref": "project.schema.json",
+            "properties": { "project": { "not": { "const": "公共服务" } } }
+          }
+        }
+      }
+    },
+    "shared": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "project.schema.json", "properties": { "project": { "const": "公共服务" } } }
+      ]
+    }
+  }
+}

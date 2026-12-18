@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "project": "Synthetic Maven Fixture",
+  "services": [
+    {
+      "id": "synthetic-maven-app",
+      "name": "Synthetic Java App",
+      "type": "Java",
+      "layer": 1,
+      "port": 39181,
+      "directory": "C:/Dev/synthetic-maven",
+      "start": {"program": "java.exe", "arguments": ["-jar", "C:/Dev/synthetic-maven/app/target/fixture.jar"]},
+      "build": {"program": "mvn", "arguments": ["-o", "-Pfixture", "-pl", "app", "-am", "-DskipTests", "package"]},
+      "maven": {
+        "enabled": false,
+        "root": "C:/Dev/synthetic-maven",
+        "executable": "auto",
+        "fallback": "mvn",
+        "parallelEnabled": false,
+        "cleanByDefault": false,
+        "jar": "C:/Dev/synthetic-maven/app/target/fixture.jar",
+        "fastStartup": false,
+        "recordDuration": false
+      }
+    }
+  ]
+}
