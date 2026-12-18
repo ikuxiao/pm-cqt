@@ -1,10 +1,10 @@
 # 用 AI 为 pmc 生成项目配置
 
-把本文件给 AI，在目标项目的本机目录中打开 AI 会话。将随附的 `.agents/skills/pm-config` 或 `project-config.schema.json` 一并提供。AI 需要本机工作区的只读访问，以识别真实命令和开发配置。
+先安装 pmc，在 AI 编程工具中打开要管理的项目根目录。把本文件和 [project-config.schema.json](project-config.schema.json) 一起交给 AI，或让支持 Skill 的工具读取完整的 [pm-config 目录](https://github.com/ikuxiao/pm-cqt/tree/main/.agents/skills/pm-config)。生成后在 pmc 选择「导入 / 备份 / 恢复 → 导入配置」，预览并确认。
 
 ## 可复制的提示词
 
-> 请在当前目标项目目录中按 AI-CONFIG.md 和 pm-config Skill 生成 pmc 0.3.7 可导入的 v1 单项目 JSON。只读检查启动脚本、构建清单、本机开发配置与文档，逐项列出各服务命令、工作目录、端口、依赖及证据。仅用本机开发配置。项目和现有 pmc 配置保持原样。请勿执行项目命令、访问远端、读取或输出密钥。忽略生产、测试环境和云端目标。把 JSON 写入我指定的仓库外本机文件，先回报脱敏后的命令摘要、未确定项和校验方法，等我预览导入。
+> 请按我提供的 pm-config Skill 或 AI-CONFIG.md，为当前项目生成 pmc 可导入的 v1 配置。只读分析 README、构建文件和本机启动脚本，识别各服务的工作目录、端口、依赖、构建和启动命令。不确定的字段先问我。不要运行项目、联网、读取密钥或修改现有配置。请按 Schema 校验，把结果保存到项目外的下载目录，文件名为 pmc-project.json。若文件已存在，请另存新文件。最后告诉我文件路径和需要确认的项目。
 
 ## 文件格式
 
