@@ -1,5 +1,13 @@
 # pm-cqt · pmc
 
+## 快捷下载 · Windows x64 · v0.3.7
+
+**[下载安装包 EXE](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.7/pmc-Setup-0.3.7-x64.exe)**　|　**[下载完整压缩包 ZIP](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.7/pmc-Windows-x64-0.3.7.zip)**　|　**[下载免安装便携版 ZIP](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.7/pmc-portable-0.3.7-x64.zip)**
+
+首次使用推荐下载**完整压缩包**，解压后运行安装程序。包内附中文使用说明和配置示例。
+
+[最新正式版](https://github.com/ikuxiao/pm-cqt/releases/latest) · [中文使用说明](installer/guide/USER-GUIDE.md) · [AI 配置指南](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.7/AI-CONFIG.md) · [SHA-256 校验清单](https://github.com/ikuxiao/pm-cqt/releases/download/v0.3.7/SHA256SUMS.txt)
+
 pmc 是面向本机开发环境的 Windows x64 桌面应用。界面基于 C++20 和 Qt 6 Widgets，提供分层服务树、实时日志和操作历史。
 
 使用前请阅读[安全与日志说明](SECURITY.md)。本仓库使用通用 MySQL 客户端参数 `--MYSQL_HOST` 和 `--MYSQL_PORT`。远程管理允许回环、RFC 1918 私网地址和 IPv6 本地唯一区域地址。命令校验拒绝共享地址空间 `100.64.0.0/10` 的 IPv4 字面量。
